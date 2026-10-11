@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { User, Student, Teacher, ClassRoom, AttendanceRecord, BKNote, AttendanceStatus, KBMAssignment, KBMAttendanceStatus, KBMJournalEntry } from '../types';
 import { apiService } from '../services/apiService';
 import { getTodayWibDate } from '../utils/studentAuthHelper';
@@ -91,6 +91,12 @@ export const TeacherClassAdminSection: React.FC<TeacherClassAdminSectionProps> =
   const [selectedClassId, setSelectedClassId] = useState<string>(
     user.classId || classes[0]?.id || ''
   );
+
+  useEffect(() => {
+    if (!selectedClassId && (user.classId || classes[0]?.id)) {
+      setSelectedClassId(user.classId || classes[0]?.id || '');
+    }
+  }, [user.classId, classes, selectedClassId]);
 
   // Find current teacher object to parse assigned subjects from Admin
   const currentTeacher = teachers.find(
@@ -343,13 +349,32 @@ export const TeacherClassAdminSection: React.FC<TeacherClassAdminSectionProps> =
 
   // Roster Status map for each student in current class
   const currentClassObj = classes.find(c => c.id === selectedClassId);
-  const classStudents = students.filter(s =>
-    s.classId === selectedClassId ||
-    (currentClassObj && s.className && s.className.trim().toLowerCase() === currentClassObj.name.trim().toLowerCase())
-  ).sort((a, b) => a.name.localeCompare(b.name, 'id', { sensitivity: 'base' }));
+  const classStudents = useMemo(() => {
+    return students.filter(s =>
+      s.classId === selectedClassId ||
+      (currentClassObj && s.className && s.className.trim().toLowerCase() === currentClassObj.name.trim().toLowerCase())
+    ).sort((a, b) => a.name.localeCompare(b.name, 'id', { sensitivity: 'base' }));
+  }, [students, selectedClassId, currentClassObj]);
+
+  const classStudentNisns = useMemo(() => new Set(classStudents.map(s => (s.nisn || '').trim())), [classStudents]);
 
   // Today existing records for this class
-  const classRecordsToday = attendanceRecords.filter(a => a.classId === selectedClassId && a.date === kbmDate);
+  const classRecordsToday = useMemo(() => {
+    return attendanceRecords.filter(a =>
+      a.date === kbmDate &&
+      (
+        a.classId === selectedClassId ||
+        (currentClassObj && a.className && a.className.trim().toLowerCase() === currentClassObj.name.trim().toLowerCase()) ||
+        classStudentNisns.has((a.nisn || '').trim())
+      )
+    );
+  }, [attendanceRecords, kbmDate, selectedClassId, currentClassObj, classStudentNisns]);
+
+  const dirtyKbmNisnsRef = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    dirtyKbmNisnsRef.current.clear();
+  }, [selectedClassId, kbmDate]);
 
   // Status map: nisn -> { status, notes, timePulangAwal, isEarlyDeparture, isBolos }
   type StudentStatusItem = {
@@ -361,57 +386,66 @@ export const TeacherClassAdminSection: React.FC<TeacherClassAdminSectionProps> =
   const [rosterMap, setRosterMap] = useState<{ [nisn: string]: StudentStatusItem }>({});
 
   useEffect(() => {
-    const initialMap: { [nisn: string]: StudentStatusItem } = {};
-    classStudents.forEach(st => {
-      const existing = classRecordsToday.find(r => r.nisn === st.nisn);
-      if (existing) {
-        let stStatus: AttendanceStatus | 'Pulang Awal' | 'Bolos' = existing.status;
-        if (existing.checkOutStatus === 'Bolos / Pulang Awal' || (existing.notes && existing.notes.toLowerCase().includes('pulang awal'))) {
-          stStatus = 'Pulang Awal';
-        } else if (existing.notes && (existing.notes.toLowerCase().includes('bolos') || existing.notes.toLowerCase().includes('meninggalkan kelas'))) {
-          stStatus = 'Bolos';
+    setRosterMap(prev => {
+      const next: { [nisn: string]: StudentStatusItem } = { ...prev };
+      classStudents.forEach(st => {
+        const cleanNisn = (st.nisn || '').trim();
+        if (dirtyKbmNisnsRef.current.has(cleanNisn) && next[st.nisn]) {
+          return;
         }
-        initialMap[st.nisn] = {
-          status: stStatus,
-          notes: existing.notes || '',
-          timePulangAwal: existing.checkOutTime || '10:15'
-        };
-      } else {
-        initialMap[st.nisn] = {
-          status: 'Hadir',
-          notes: '',
-          timePulangAwal: '10:15'
-        };
-      }
+        const existing = classRecordsToday.find(r => (r.nisn || '').trim() === cleanNisn);
+        if (existing) {
+          let stStatus: AttendanceStatus | 'Pulang Awal' | 'Bolos' = existing.status;
+          if (existing.checkOutStatus === 'Bolos / Pulang Awal' || (existing.notes && existing.notes.toLowerCase().includes('pulang awal'))) {
+            stStatus = 'Pulang Awal';
+          } else if (existing.notes && (existing.notes.toLowerCase().includes('bolos') || existing.notes.toLowerCase().includes('meninggalkan kelas'))) {
+            stStatus = 'Bolos';
+          }
+          next[st.nisn] = {
+            status: stStatus,
+            notes: existing.notes || '',
+            timePulangAwal: existing.checkOutTime || '10:15'
+          };
+        } else {
+          next[st.nisn] = {
+            status: 'Hadir',
+            notes: '',
+            timePulangAwal: '10:15'
+          };
+        }
+      });
+      return next;
     });
-    setRosterMap(initialMap);
-  }, [selectedClassId, kbmDate, classStudents.length]);
+  }, [selectedClassId, kbmDate, classStudents, classRecordsToday]);
 
   const handleStatusChange = (nisn: string, status: AttendanceStatus | 'Pulang Awal' | 'Bolos') => {
+    dirtyKbmNisnsRef.current.add((nisn || '').trim());
     setRosterMap(prev => ({
       ...prev,
       [nisn]: {
-        ...prev[nisn],
+        ...(prev[nisn] || { status: 'Hadir', notes: '', timePulangAwal: '10:15' }),
         status
       }
     }));
   };
 
   const handleNotesChange = (nisn: string, notes: string) => {
+    dirtyKbmNisnsRef.current.add((nisn || '').trim());
     setRosterMap(prev => ({
       ...prev,
       [nisn]: {
-        ...prev[nisn],
+        ...(prev[nisn] || { status: 'Hadir', notes: '', timePulangAwal: '10:15' }),
         notes
       }
     }));
   };
 
   const handleTimePulangAwalChange = (nisn: string, time: string) => {
+    dirtyKbmNisnsRef.current.add((nisn || '').trim());
     setRosterMap(prev => ({
       ...prev,
       [nisn]: {
-        ...prev[nisn],
+        ...(prev[nisn] || { status: 'Hadir', notes: '', timePulangAwal: '10:15' }),
         timePulangAwal: time
       }
     }));
@@ -421,6 +455,7 @@ export const TeacherClassAdminSection: React.FC<TeacherClassAdminSectionProps> =
   const handleSetAllHadir = () => {
     const updated = { ...rosterMap };
     classStudents.forEach(st => {
+      dirtyKbmNisnsRef.current.add((st.nisn || '').trim());
       updated[st.nisn] = {
         status: 'Hadir',
         notes: '',
@@ -439,32 +474,45 @@ export const TeacherClassAdminSection: React.FC<TeacherClassAdminSectionProps> =
     setSaveSuccessMsg(null);
 
     const payload = classStudents.map(st => {
-      const item = rosterMap[st.nisn] || { status: 'Hadir', notes: '' };
+      const cleanNisn = (st.nisn || '').trim();
+      const item = rosterMap[st.nisn] || rosterMap[cleanNisn] || { status: 'Hadir', notes: '' };
       
       let finalStatus: AttendanceStatus = 'Hadir';
       let checkOutStatus: 'Pulang' | 'Bolos / Pulang Awal' | 'Belum Pulang' | undefined = undefined;
       let checkOutTime: string | undefined = undefined;
-      let notesStr = item.notes;
+      let notesStr = (item.notes || '').trim();
 
       if (item.status === 'Pulang Awal') {
         finalStatus = 'Hadir'; // Counted present until left early
         checkOutStatus = 'Bolos / Pulang Awal';
         checkOutTime = item.timePulangAwal || '10:15';
-        notesStr = `Pulang Sebelum Waktunya (Jam ${checkOutTime}) - ${notesStr || 'Izin Meninggalkan Sekolah'}`;
+        if (!notesStr.toLowerCase().includes('pulang sebelum waktunya')) {
+          notesStr = `Pulang Sebelum Waktunya (Jam ${checkOutTime}) - ${notesStr || 'Izin Meninggalkan Sekolah'}`;
+        }
       } else if (item.status === 'Bolos') {
         finalStatus = 'Alpa';
         checkOutStatus = 'Bolos / Pulang Awal';
-        notesStr = `Bolos / Meninggalkan KBM Tanpa Izin - ${notesStr || 'Keluar Saat Jam Pelajaran'}`;
+        if (!notesStr.toLowerCase().includes('bolos')) {
+          notesStr = `Bolos / Meninggalkan KBM Tanpa Izin - ${notesStr || 'Keluar Saat Jam Pelajaran'}`;
+        }
       } else {
         finalStatus = item.status as AttendanceStatus;
       }
 
+      const formattedNotes = notesStr
+        ? (notesStr.startsWith('[KBM') ? notesStr : `[KBM ${subjectName}]: ${notesStr}`)
+        : `[KBM ${subjectName}]`;
+
       return {
-        nisn: st.nisn,
+        nisn: cleanNisn,
         status: finalStatus,
-        notes: notesStr ? `[KBM ${subjectName}]: ${notesStr}` : `[KBM ${subjectName}]`,
+        notes: formattedNotes,
         checkOutStatus,
-        checkOutTime
+        checkOutTime,
+        studentId: st.id,
+        studentName: st.name,
+        classId: st.classId || selectedClassId,
+        className: st.className || currentClassObj?.name || ''
       };
     });
 
@@ -472,6 +520,7 @@ export const TeacherClassAdminSection: React.FC<TeacherClassAdminSectionProps> =
     setIsSaving(false);
 
     if (res.success) {
+      dirtyKbmNisnsRef.current.clear();
       // Save structured KBM Journal entry
       const kbmStudentList = classStudents.map(st => {
         const item = rosterMap[st.nisn] || { status: 'Hadir', notes: '' };

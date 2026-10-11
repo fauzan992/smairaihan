@@ -267,23 +267,31 @@ export async function pushAllFromBrowser(url: string, anonKey: string, localData
       }
     }
 
-    // 4. Attendance
-    const attendanceData = localData.attendance.map(a => ({
-      id: a.id,
-      nisn: a.nisn,
-      student_name: a.studentName,
-      class_id: a.classId,
-      class_name: a.className,
-      date: a.date,
-      time: a.time,
-      status: a.status,
-      notes: a.notes || null,
-      recorded_by: a.recordedBy || 'System',
-      recorded_by_role: a.recordedByRole || 'admin',
-      check_out_time: a.checkOutTime || null,
-      check_out_status: a.checkOutStatus || null,
-      check_out_by: a.checkOutBy || null
-    }));
+    // 4. Attendance (deduplicated by canonical ID)
+    const dedupAttMap = new Map<string, any>();
+    localData.attendance.forEach(a => {
+      const cleanNisn = String(a.nisn || '').trim();
+      if (!cleanNisn || !a.date) return;
+      const canonicalId = `att-${a.date}-${cleanNisn}`;
+      dedupAttMap.set(canonicalId, {
+        id: canonicalId,
+        student_id: a.studentId || '',
+        nisn: cleanNisn,
+        student_name: a.studentName,
+        class_id: a.classId,
+        class_name: a.className,
+        date: a.date,
+        time: a.time,
+        status: a.status,
+        notes: a.notes || null,
+        recorded_by: a.recordedBy || 'System',
+        recorded_by_role: a.recordedByRole || 'admin',
+        check_out_time: a.checkOutTime || null,
+        check_out_status: a.checkOutStatus || null,
+        check_out_by: a.checkOutBy || null
+      });
+    });
+    const attendanceData = Array.from(dedupAttMap.values());
     if (attendanceData.length > 0) {
       let { error: errAtt } = await supabase.from('attendance').upsert(attendanceData, { onConflict: 'id' });
       if (errAtt && errAtt.message && (errAtt.message.includes('check_out') || errAtt.message.includes('recorded_by_role'))) {
@@ -402,7 +410,7 @@ export async function pullAllFromBrowser(url: string, anonKey: string): Promise<
           batasPulang: rawSettings.batas_pulang || '16:00',
           hariLiburRutin: [0, 6],
           hariLiburKhusus: [],
-          allowAbsenLibur: false
+          allowAbsenLibur: true
         };
         localStorage.setItem('app_school_settings', JSON.stringify(settingsObj));
         if (typeof window !== 'undefined') {
@@ -692,23 +700,43 @@ export async function upsertAttendanceToBrowserSupabase(
   if (recList.length === 0) return { success: true, count: 0 };
 
   try {
-    const payload = recList.map(a => ({
-      id: a.id,
-      student_id: a.studentId || '',
-      nisn: String(a.nisn).trim(),
-      student_name: String(a.studentName || '').trim(),
-      class_id: a.classId || '',
-      class_name: a.className || '',
-      date: a.date,
-      time: a.time || '-',
-      status: a.status,
-      notes: a.notes || '',
-      recorded_by: a.recordedBy || 'System',
-      recorded_by_role: a.recordedByRole || 'guru',
-      check_out_time: a.checkOutTime || '-',
-      check_out_status: a.checkOutStatus || '-',
-      check_out_by: a.checkOutBy || '-'
-    }));
+    const dedupMap = new Map<string, any>();
+    const nonCanonicalIdsToDelete: string[] = [];
+
+    recList.forEach(a => {
+      const cleanNisn = String(a.nisn || '').trim();
+      if (!cleanNisn || !a.date) return;
+      const canonicalId = `att-${a.date}-${cleanNisn}`;
+      if (a.id && a.id !== canonicalId) {
+        nonCanonicalIdsToDelete.push(a.id);
+      }
+      dedupMap.set(canonicalId, {
+        id: canonicalId,
+        student_id: a.studentId || '',
+        nisn: cleanNisn,
+        student_name: String(a.studentName || '').trim(),
+        class_id: a.classId || '',
+        class_name: a.className || '',
+        date: a.date,
+        time: a.time || '-',
+        status: a.status,
+        notes: a.notes || '',
+        recorded_by: a.recordedBy || 'System',
+        recorded_by_role: a.recordedByRole || 'guru',
+        check_out_time: a.checkOutTime || '-',
+        check_out_status: a.checkOutStatus || '-',
+        check_out_by: a.checkOutBy || '-'
+      });
+    });
+
+    const payload = Array.from(dedupMap.values());
+    if (payload.length === 0) return { success: true, count: 0 };
+
+    if (nonCanonicalIdsToDelete.length > 0) {
+      try {
+        await supabase.from('attendance').delete().in('id', nonCanonicalIdsToDelete);
+      } catch {}
+    }
 
     let { error } = await supabase.from('attendance').upsert(payload, { onConflict: 'id' });
     if (error && error.message && (error.message.includes('check_out') || error.message.includes('recorded_by_role'))) {

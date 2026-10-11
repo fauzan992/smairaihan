@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { User, Student, Teacher, AttendanceRecord, AttendanceStatus, ClassRoom } from '../types';
 import { apiService } from '../services/apiService';
 import { exportAttendanceToExcel } from '../utils/excelHelper';
@@ -75,31 +75,43 @@ export const GuruDashboard: React.FC<GuruDashboardProps> = ({
   const teacherClassId = selectedClassId || user.classId || classes[0]?.id || '';
   const currentClass = classes.find(c => c.id === teacherClassId);
 
-  // Class students
-  const classStudents = students.filter(s =>
-    s.classId === teacherClassId ||
-    (currentClass && s.className && s.className.trim().toLowerCase() === currentClass.name.trim().toLowerCase())
-  ).sort((a, b) => a.name.localeCompare(b.name, 'id', { sensitivity: 'base' }));
+  // Class students (memoized to prevent infinite/unintended useEffect resets)
+  const classStudents = useMemo(() => {
+    return students.filter(s =>
+      s.classId === teacherClassId ||
+      (currentClass && s.className && s.className.trim().toLowerCase() === currentClass.name.trim().toLowerCase())
+    ).sort((a, b) => a.name.localeCompare(b.name, 'id', { sensitivity: 'base' }));
+  }, [students, teacherClassId, currentClass]);
 
   const classStudentNisns = useMemo(() => new Set(classStudents.map(s => (s.nisn || '').trim())), [classStudents]);
   const classStudentIds = useMemo(() => new Set(classStudents.map(s => (s.id || '').trim())), [classStudents]);
 
   const todayStr = getTodayWibDate();
-  const todayRecords = attendanceRecords.filter(a =>
-    (
-      a.classId === teacherClassId ||
-      (currentClass && a.className && a.className.trim().toLowerCase() === currentClass.name.trim().toLowerCase()) ||
-      classStudentNisns.has((a.nisn || '').trim()) ||
-      classStudentIds.has((a.studentId || '').trim())
-    ) &&
-    isTodayRecord(a.date)
-  );
+  const todayRecords = useMemo(() => {
+    return attendanceRecords.filter(a =>
+      (
+        a.classId === teacherClassId ||
+        (currentClass && a.className && a.className.trim().toLowerCase() === currentClass.name.trim().toLowerCase()) ||
+        classStudentNisns.has((a.nisn || '').trim()) ||
+        classStudentIds.has((a.studentId || '').trim())
+      ) &&
+      isTodayRecord(a.date)
+    );
+  }, [attendanceRecords, teacherClassId, currentClass, classStudentNisns, classStudentIds]);
+
+  // Track which NISNs have unsaved manual changes so background refreshes don't overwrite them
+  const dirtyRosterNisnsRef = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    dirtyRosterNisnsRef.current.clear();
+  }, [teacherClassId]);
 
   // Manual Roster State for batch updating
   const [rosterStatus, setRosterStatus] = useState<{ [nisn: string]: { status: AttendanceStatus; notes: string } }>(() => {
     const initialMap: { [nisn: string]: { status: AttendanceStatus; notes: string } } = {};
     classStudents.forEach(st => {
-      const existing = todayRecords.find(r => (r.nisn || '').trim() === (st.nisn || '').trim());
+      const cleanNisn = (st.nisn || '').trim();
+      const existing = todayRecords.find(r => (r.nisn || '').trim() === cleanNisn);
       initialMap[st.nisn] = {
         status: existing ? existing.status : 'Hadir',
         notes: existing ? (existing.notes || '') : ''
@@ -108,12 +120,16 @@ export const GuruDashboard: React.FC<GuruDashboardProps> = ({
     return initialMap;
   });
 
-  // Automatically update rosterStatus when new scans or attendance records arrive
+  // Automatically update rosterStatus when new scans or attendance records arrive, preserving unsaved manual edits
   useEffect(() => {
     setRosterStatus(prev => {
       const next = { ...prev };
       classStudents.forEach(st => {
-        const existing = todayRecords.find(r => (r.nisn || '').trim() === (st.nisn || '').trim());
+        const cleanNisn = (st.nisn || '').trim();
+        if (dirtyRosterNisnsRef.current.has(cleanNisn)) {
+          return;
+        }
+        const existing = todayRecords.find(r => (r.nisn || '').trim() === cleanNisn);
         if (existing) {
           next[st.nisn] = {
             status: existing.status,
@@ -162,15 +178,21 @@ export const GuruDashboard: React.FC<GuruDashboardProps> = ({
 
   // Handle Save Manual Roster
   const handleSaveRoster = async () => {
+    if (classStudents.length === 0) return;
     setSavingRoster(true);
     setSaveSuccessMsg(null);
 
-    const payload = Object.entries(rosterStatus).map(([nisn, item]) => {
-      const typedItem = item as { status: AttendanceStatus; notes: string };
+    const payload = classStudents.map(st => {
+      const cleanNisn = (st.nisn || '').trim();
+      const typedItem = rosterStatus[st.nisn] || rosterStatus[cleanNisn] || { status: 'Hadir' as AttendanceStatus, notes: '' };
       return {
-        nisn,
+        nisn: cleanNisn,
         status: typedItem.status,
-        notes: typedItem.notes
+        notes: typedItem.notes,
+        studentId: st.id,
+        studentName: st.name,
+        classId: st.classId || teacherClassId,
+        className: st.className || currentClass?.name || ''
       };
     });
 
@@ -178,6 +200,7 @@ export const GuruDashboard: React.FC<GuruDashboardProps> = ({
     setSavingRoster(false);
 
     if (res.success) {
+      dirtyRosterNisnsRef.current.clear();
       setSaveSuccessMsg('Daftar presensi kelas berhasil disimpan!');
       onRefreshData();
       setTimeout(() => setSaveSuccessMsg(null), 3000);
@@ -448,6 +471,26 @@ export const GuruDashboard: React.FC<GuruDashboardProps> = ({
                 </div>
               )}
 
+              {/* Roster Header Action Bar */}
+              <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-50 px-4 py-2.5 rounded-xl border border-slate-200">
+                <div>
+                  <span className="text-xs font-extrabold text-slate-800">
+                    Tabel Presensi Manual Kelas {currentClass?.name || ''} ({classStudents.length} Siswa)
+                  </span>
+                  <p className="text-[11px] text-slate-500">
+                    Pilih status kehadiran pada baris siswa lalu klik <strong>Simpan Presensi Kelas</strong>.
+                  </p>
+                </div>
+                <button
+                  onClick={handleSaveRoster}
+                  disabled={savingRoster || classStudents.length === 0}
+                  className="flex items-center gap-1.5 px-4 py-2 bg-emerald-700 hover:bg-emerald-800 text-white rounded-xl text-xs font-bold shadow-xs cursor-pointer disabled:opacity-50"
+                >
+                  {savingRoster ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
+                  Simpan Presensi Kelas
+                </button>
+              </div>
+
               {/* Roster Table */}
               <div className="overflow-x-auto border border-slate-200 rounded-xl">
                 <table className="w-full text-left text-xs text-slate-700">
@@ -462,7 +505,9 @@ export const GuruDashboard: React.FC<GuruDashboardProps> = ({
                   </thead>
                   <tbody className="divide-y divide-slate-100">
                     {classStudents.map((st, idx) => {
-                      const cur = rosterStatus[st.nisn] || { status: 'Hadir', notes: '' };
+                      const cleanNisn = (st.nisn || '').trim();
+                      const cur = rosterStatus[st.nisn] || rosterStatus[cleanNisn] || { status: 'Hadir', notes: '' };
+                      const existingRec = todayRecords.find(r => (r.nisn || '').trim() === cleanNisn);
                       return (
                         <tr key={st.id} className="hover:bg-slate-50">
                           <td className="p-3 font-semibold text-slate-400">{idx + 1}</td>
@@ -478,17 +523,29 @@ export const GuruDashboard: React.FC<GuruDashboardProps> = ({
                               </button>
                             </div>
                           </td>
-                          <td className="p-3 font-bold text-slate-900">{st.name}</td>
+                          <td className="p-3 font-bold text-slate-900">
+                            <div className="flex items-center gap-2">
+                              <span>{st.name}</span>
+                              {existingRec && (
+                                <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200">
+                                  Tercatat ({existingRec.status})
+                                </span>
+                              )}
+                            </div>
+                          </td>
                           <td className="p-3">
                             <div className="flex gap-1">
                               {(['Hadir', 'Izin', 'Sakit', 'Alpa'] as AttendanceStatus[]).map((stt) => (
                                 <button
                                   key={stt}
                                   type="button"
-                                  onClick={() => setRosterStatus({
-                                    ...rosterStatus,
-                                    [st.nisn]: { ...cur, status: stt }
-                                  })}
+                                  onClick={() => {
+                                    dirtyRosterNisnsRef.current.add(cleanNisn);
+                                    setRosterStatus(prev => ({
+                                      ...prev,
+                                      [st.nisn]: { ...(prev[st.nisn] || cur), status: stt }
+                                    }));
+                                  }}
                                   className={`px-2.5 py-1 text-[11px] font-bold rounded-md transition-all cursor-pointer ${
                                     cur.status === stt
                                       ? (stt === 'Hadir' ? 'bg-emerald-600 text-white shadow-xs' :
@@ -507,10 +564,14 @@ export const GuruDashboard: React.FC<GuruDashboardProps> = ({
                               type="text"
                               placeholder="Keterangan..."
                               value={cur.notes}
-                              onChange={(e) => setRosterStatus({
-                                ...rosterStatus,
-                                [st.nisn]: { ...cur, notes: e.target.value }
-                              })}
+                              onChange={(e) => {
+                                const val = e.target.value;
+                                dirtyRosterNisnsRef.current.add(cleanNisn);
+                                setRosterStatus(prev => ({
+                                  ...prev,
+                                  [st.nisn]: { ...(prev[st.nisn] || cur), notes: val }
+                                }));
+                              }}
                               className="w-full px-2 py-1 border border-slate-200 rounded text-xs bg-white"
                             />
                           </td>

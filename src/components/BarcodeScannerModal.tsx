@@ -34,6 +34,22 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
   // Manual student search & class filter states
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedClassFilter, setSelectedClassFilter] = useState<string>('all');
+  const [manualPresenceFilter, setManualPresenceFilter] = useState<'all' | 'unrecorded' | 'recorded'>('all');
+  const [internalStudents, setInternalStudents] = useState<Student[]>(studentsList || []);
+
+  useEffect(() => {
+    if (studentsList && studentsList.length > 0) {
+      setInternalStudents(studentsList);
+    } else {
+      apiService.getStudents().then((fetched) => {
+        if (Array.isArray(fetched) && fetched.length > 0) {
+          setInternalStudents(fetched);
+        }
+      }).catch(() => {});
+    }
+  }, [studentsList]);
+
+  const effectiveStudents = studentsList && studentsList.length > 0 ? studentsList : internalStudents;
   
   // Track students who have been scanned today to prevent duplicate scans
   const [scannedMap, setScannedMap] = useState<Map<string, { studentName: string; className: string; status: string; time: string }>>(new Map());
@@ -59,20 +75,27 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
 
   // Derived available classes for filtering
   const availableClasses = Array.from(
-    new Set(studentsList.map((s) => s.className).filter(Boolean))
-  ).sort();
+    new Set(effectiveStudents.map((s) => (s.className || '').trim()).filter(Boolean))
+  ).sort((a, b) => a.localeCompare(b, 'id', { numeric: true }));
 
   // Filtered students list for manual search
-  const filteredStudents = studentsList.filter((student) => {
+  const filteredStudents = effectiveStudents.filter((student) => {
+    const cleanNisn = String(student.nisn || '').trim();
+    const stClass = (student.className || '').trim();
     const matchesClass =
-      selectedClassFilter === 'all' || student.className === selectedClassFilter;
+      selectedClassFilter === 'all' || stClass.toLowerCase() === selectedClassFilter.toLowerCase();
     const query = searchQuery.trim().toLowerCase();
     const matchesQuery =
       !query ||
-      student.name.toLowerCase().includes(query) ||
-      student.nisn.toLowerCase().includes(query) ||
-      student.className.toLowerCase().includes(query);
-    return matchesClass && matchesQuery;
+      (student.name || '').toLowerCase().includes(query) ||
+      cleanNisn.toLowerCase().includes(query) ||
+      stClass.toLowerCase().includes(query);
+    if (!matchesClass || !matchesQuery) return false;
+
+    const isRecorded = scannedMap.has(cleanNisn);
+    if (manualPresenceFilter === 'unrecorded' && isRecorded) return false;
+    if (manualPresenceFilter === 'recorded' && !isRecorded) return false;
+    return true;
   });
 
   // Fullscreen handlers
@@ -164,17 +187,22 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
     };
   }, []);
 
-  const handleProcessNisn = async (code: string, overrideStatus?: AttendanceStatus) => {
+  const handleProcessNisn = async (
+    code: string,
+    overrideStatus?: AttendanceStatus,
+    isManualAction: boolean = false,
+    targetStudent?: Student
+  ) => {
     if (!code || isProcessingRef.current) return;
-    const cleanNisn = code.trim();
+    const cleanNisn = String(code).trim();
     if (cleanNisn.length < 3) return;
 
     const statusToUse = overrideStatus || selectedStatus;
-
     const now = Date.now();
 
-    // 1. Debounce same barcode scanned within 2.5 seconds to prevent camera rapid firing
+    // 1. Debounce same barcode scanned within 2.5 seconds to prevent camera rapid firing (only for non-manual camera/USB scans)
     if (
+      !isManualAction &&
       lastScannedCodeRef.current &&
       lastScannedCodeRef.current.code === cleanNisn &&
       now - lastScannedCodeRef.current.timestamp < 2500
@@ -183,37 +211,46 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
     }
     lastScannedCodeRef.current = { code: cleanNisn, timestamp: now };
 
-    // 2. CHECK DUPLICATE SCAN: Check if student has already been recorded today
+    // 2. CHECK DUPLICATE SCAN: Only block automatic camera/USB scan if student already recorded today.
+    // In Manual Mode (isManualAction === true), allow recording or updating the student's status!
     const existing = scannedMap.get(cleanNisn);
-    if (existing) {
+    if (existing && !isManualAction) {
       playBeepWarning();
       setWarningMsg(`SCAN GANDA DICEGAH: Siswa "${existing.studentName}" (${existing.className}) dengan NISN ${cleanNisn} SUDAH TERRECORD hari ini pada pukul ${existing.time} WIB.`);
       setErrorMsg(null);
       return;
     }
 
-    // 3. Process scan via API
+    const matchedStudent = targetStudent || effectiveStudents.find(s => String(s.nisn || '').trim() === cleanNisn);
+
+    // 3. Process scan / manual attendance via API
     isProcessingRef.current = true;
     setLoading(true);
     setErrorMsg(null);
     setWarningMsg(null);
 
     try {
+      const effectiveNotes = notes.trim() || (isManualAction ? 'Absensi Manual' : '');
       const res = await apiService.scanBarcode(
         cleanNisn,
         statusToUse,
-        notes,
+        effectiveNotes,
         recordedByName,
-        recordedByRole
+        recordedByRole,
+        {
+          isManual: isManualAction,
+          student: matchedStudent
+        }
       );
 
-      if (res.success && res.student && res.record) {
+      if (res.success && (res.student || matchedStudent) && res.record) {
         playBeepSuccess();
+        const studentInfo = res.student || matchedStudent!;
 
-        // Update local scanned map to prevent future duplicates in current session
+        // Update local scanned map
         const newRecord = {
-          studentName: res.student.name,
-          className: res.student.className,
+          studentName: studentInfo.name,
+          className: studentInfo.className,
           status: res.record.status,
           time: res.record.time
         };
@@ -226,9 +263,9 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
         });
 
         setScanResult({
-          studentName: res.student.name,
-          nisn: res.student.nisn,
-          className: res.student.className,
+          studentName: studentInfo.name,
+          nisn: studentInfo.nisn,
+          className: studentInfo.className,
           status: res.record.status,
           time: res.record.time
         });
@@ -237,11 +274,77 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
         if (onSuccessScan) onSuccessScan();
       } else {
         playBeepWarning();
-        setErrorMsg(res.error || 'Gagal memproses barcode NISN.');
+        setErrorMsg(res.error || 'Gagal memproses presensi siswa.');
       }
     } catch (err: any) {
       playBeepWarning();
-      setErrorMsg(err.message || 'Terjadi kesalahan sistem saat memproses scan.');
+      setErrorMsg(err.message || 'Terjadi kesalahan sistem saat memproses presensi.');
+    } finally {
+      setLoading(false);
+      isProcessingRef.current = false;
+    }
+  };
+
+  const handleBulkManualClassAttendance = async () => {
+    const unrecordedInFilter = filteredStudents.filter(st => !scannedMap.has(String(st.nisn || '').trim()));
+    const targetList = unrecordedInFilter.length > 0 ? unrecordedInFilter : filteredStudents;
+    if (targetList.length === 0 || isProcessingRef.current) return;
+
+    isProcessingRef.current = true;
+    setLoading(true);
+    setErrorMsg(null);
+    setWarningMsg(null);
+
+    try {
+      const todayStr = getTodayWibDate();
+      let timeStr = '07:00:00';
+      try {
+        timeStr = new Intl.DateTimeFormat('id-ID', { timeZone: 'Asia/Jakarta', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false }).format(new Date()).replace(/\./g, ':');
+      } catch {
+        timeStr = new Date().toTimeString().split(' ')[0];
+      }
+
+      const payload = targetList.map(st => ({
+        nisn: String(st.nisn || '').trim(),
+        status: selectedStatus,
+        notes: notes.trim() || 'Absensi Manual Kelas',
+        studentName: st.name,
+        classId: st.classId,
+        className: st.className
+      }));
+
+      const res = await apiService.saveBulkAttendance(payload, todayStr, recordedByName, recordedByRole);
+      if (res.success) {
+        playBeepSuccess();
+        setScannedMap(prev => {
+          const updated = new Map(prev);
+          targetList.forEach(st => {
+            const cleanNisn = String(st.nisn || '').trim();
+            updated.set(cleanNisn, {
+              studentName: st.name,
+              className: st.className,
+              status: selectedStatus,
+              time: timeStr
+            });
+          });
+          setTotalScannedCount(updated.size);
+          return updated;
+        });
+        setScanResult({
+          studentName: `${targetList.length} Siswa (${selectedClassFilter === 'all' ? 'Semua Kelas' : `Kelas ${selectedClassFilter}`})`,
+          nisn: 'PRESENSI MASSAL',
+          className: selectedClassFilter === 'all' ? 'Semua Kelas' : selectedClassFilter,
+          status: selectedStatus,
+          time: timeStr
+        });
+        if (onSuccessScan) onSuccessScan();
+      } else {
+        playBeepWarning();
+        setErrorMsg(res.error || 'Gagal menyimpan presensi massal.');
+      }
+    } catch (err: any) {
+      playBeepWarning();
+      setErrorMsg(err.message || 'Terjadi kesalahan saat menyimpan presensi massal.');
     } finally {
       setLoading(false);
       isProcessingRef.current = false;
@@ -371,7 +474,7 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
   const handleManualSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (manualNisn) {
-      handleProcessNisn(manualNisn);
+      handleProcessNisn(manualNisn, selectedStatus, scannerMode === 'manual');
     }
   };
 
@@ -423,19 +526,35 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
         </div>
       </div>
 
-      {/* Active Continuous Camera Status Indicator */}
-      <div className="mb-3 bg-emerald-950/80 border border-emerald-500/50 rounded-xl p-2.5 flex items-center justify-between text-xs text-emerald-300">
+      {/* Active Mode Status Indicator */}
+      <div className={`mb-3 rounded-xl p-2.5 flex items-center justify-between text-xs border ${
+        scannerMode === 'manual'
+          ? 'bg-amber-950/80 border-amber-500/50 text-amber-200'
+          : 'bg-emerald-950/80 border-emerald-500/50 text-emerald-300'
+      }`}>
         <div className="flex items-center gap-2">
           <span className="relative flex h-2.5 w-2.5">
-            <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
-            <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-emerald-400"></span>
+            <span className={`animate-ping absolute inline-flex h-full w-full rounded-full opacity-75 ${
+              scannerMode === 'manual' ? 'bg-amber-400' : 'bg-emerald-400'
+            }`}></span>
+            <span className={`relative inline-flex rounded-full h-2.5 w-2.5 ${
+              scannerMode === 'manual' ? 'bg-amber-400' : 'bg-emerald-400'
+            }`}></span>
           </span>
           <span className="font-extrabold text-[11px] uppercase tracking-wide">
-            Kamera Mode Layar Penuh Terbuka & Memindai Otomatis (Tanpa Henti)
+            {scannerMode === 'manual'
+              ? 'Mode Absensi Manual Aktif — Cari Nama Siswa, Pilih Kelas, atau Klik Status Langsung'
+              : scannerMode === 'usb'
+              ? 'Mode Scanner Fisik / USB Aktif — Siap Menerima Input Barcode NISN'
+              : 'Kamera Mode Layar Penuh Terbuka & Memindai Otomatis (Tanpa Henti)'}
           </span>
         </div>
-        <span className="text-[10px] font-bold bg-emerald-900/90 text-emerald-200 px-2 py-0.5 rounded-md border border-emerald-700/60">
-          Ready Live
+        <span className={`text-[10px] font-bold px-2 py-0.5 rounded-md border ${
+          scannerMode === 'manual'
+            ? 'bg-amber-900/90 text-amber-200 border-amber-700/60'
+            : 'bg-emerald-900/90 text-emerald-200 border-emerald-700/60'
+        }`}>
+          {scannerMode === 'manual' ? 'Mode Manual' : 'Ready Live'}
         </span>
       </div>
 
@@ -568,23 +687,38 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
           <div className="w-full space-y-3">
             {/* Header / Info Bar */}
             <div className="bg-slate-900 border border-slate-800 rounded-2xl p-3 space-y-2.5">
-              <div className="flex items-center gap-2">
-                <div className="w-7 h-7 rounded-lg bg-amber-500/20 text-amber-400 border border-amber-500/30 flex items-center justify-center font-bold shrink-0">
-                  <UserCheck className="w-4 h-4" />
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <div className="w-7 h-7 rounded-lg bg-amber-500/20 text-amber-400 border border-amber-500/30 flex items-center justify-center font-bold shrink-0">
+                    <UserCheck className="w-4 h-4" />
+                  </div>
+                  <div>
+                    <h4 className="text-white font-extrabold text-xs sm:text-sm">
+                      Absensi Manual Siswa (Lupa / Tidak Membawa Kartu Pelajar)
+                    </h4>
+                    <p className="text-[11px] text-slate-400">
+                      Cari nama siswa, pilih kelas, atau klik tombol Hadir / Izin / Sakit / Alpa pada baris siswa.
+                    </p>
+                  </div>
                 </div>
-                <div>
-                  <h4 className="text-white font-extrabold text-xs sm:text-sm">
-                    Absensi Manual Siswa (Lupa / Tidak Membawa Kartu Pelajar)
-                  </h4>
-                  <p className="text-[11px] text-slate-400">
-                    Cari nama siswa atau pilih kelas untuk mencatat presensi secara langsung.
-                  </p>
-                </div>
+
+                {selectedClassFilter !== 'all' && filteredStudents.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={handleBulkManualClassAttendance}
+                    disabled={loading}
+                    className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-[11px] font-extrabold shadow-xs cursor-pointer flex items-center gap-1.5 transition-all disabled:opacity-50"
+                    title={`Catat seluruh siswa di Kelas ${selectedClassFilter} sebagai ${selectedStatus}`}
+                  >
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    <span>Catat Sekelas ({selectedStatus})</span>
+                  </button>
+                )}
               </div>
 
               {/* Search & Class Filter Controls */}
               <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
-                <div className="sm:col-span-8 relative">
+                <div className="sm:col-span-7 relative">
                   <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
                   <input
                     type="text"
@@ -597,26 +731,59 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
                     <button
                       type="button"
                       onClick={() => setSearchQuery('')}
-                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white"
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white cursor-pointer"
                     >
                       <X className="w-3.5 h-3.5" />
                     </button>
                   )}
                 </div>
 
-                <div className="sm:col-span-4 relative">
+                <div className="sm:col-span-5 relative">
                   <select
                     value={selectedClassFilter}
                     onChange={(e) => setSelectedClassFilter(e.target.value)}
                     className="w-full px-3 py-2 bg-slate-950 border border-slate-700 text-amber-300 text-xs font-bold rounded-xl focus:outline-none focus:border-amber-500 cursor-pointer"
                   >
-                    <option value="all">Semua Kelas ({studentsList.length})</option>
+                    <option value="all">Semua Kelas ({effectiveStudents.length} Siswa)</option>
                     {availableClasses.map((cls) => (
                       <option key={cls} value={cls}>
-                        Kelas {cls}
+                        Kelas {cls} ({effectiveStudents.filter(s => (s.className || '').trim() === cls).length} Siswa)
                       </option>
                     ))}
                   </select>
+                </div>
+              </div>
+
+              {/* Optional Notes Input + Presence Filter Pills */}
+              <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 pt-1">
+                <div className="sm:col-span-7">
+                  <input
+                    type="text"
+                    placeholder="Keterangan / Catatan (Opsional: Lupa kartu, surat izin, sakit, dll)..."
+                    value={notes}
+                    onChange={(e) => setNotes(e.target.value)}
+                    className="w-full px-3 py-1.5 bg-slate-950 border border-slate-800 text-slate-200 placeholder-slate-500 text-xs rounded-lg focus:outline-none focus:border-amber-500"
+                  />
+                </div>
+                <div className="sm:col-span-5 flex items-center gap-1 bg-slate-950 p-1 rounded-lg border border-slate-800">
+                  {([
+                    { id: 'all', label: 'Semua' },
+                    { id: 'unrecorded', label: 'Belum Absen' },
+                    { id: 'recorded', label: 'Sudah Absen' }
+                  ] as const).map(f => (
+                    <button
+                      key={f.id}
+                      type="button"
+                      onClick={() => setManualPresenceFilter(f.id)}
+                      className={`flex-1 py-1 px-1.5 rounded text-[10px] font-bold transition-all cursor-pointer ${
+                        manualPresenceFilter === f.id
+                          ? 'bg-amber-500 text-slate-950'
+                          : 'text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      {f.label}
+                    </button>
+                  ))}
                 </div>
               </div>
 
@@ -635,7 +802,7 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
                   disabled={loading || !manualNisn}
                   className="px-3.5 py-1.5 bg-amber-600 hover:bg-amber-500 text-white text-xs font-bold rounded-lg disabled:opacity-50 cursor-pointer transition-colors"
                 >
-                  Proses NISN
+                  Catat NISN ({selectedStatus})
                 </button>
               </form>
             </div>
@@ -644,31 +811,32 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
             <div className="space-y-1.5">
               <div className="flex justify-between items-center px-1">
                 <span className="text-[11px] font-extrabold text-slate-400 uppercase tracking-wider">
-                  Daftar Siswa ({filteredStudents.length})
+                  Daftar Siswa ({filteredStudents.length} Ditampilkan)
                 </span>
-                <span className="text-[10px] text-amber-400/90 font-medium italic">
-                  Status Terpilih: <strong className="text-white font-extrabold">{selectedStatus}</strong>
+                <span className="text-[10px] text-amber-400/90 font-medium">
+                  Klik status pada baris siswa untuk mencatat / mengubah presensi:
                 </span>
               </div>
 
-              <div className="max-h-[200px] overflow-y-auto space-y-1.5 pr-1">
+              <div className="max-h-[320px] overflow-y-auto space-y-1.5 pr-1">
                 {filteredStudents.length === 0 ? (
                   <div className="text-center py-6 bg-slate-900/60 rounded-xl border border-slate-800 text-slate-400 p-4">
                     <UserX className="w-7 h-7 text-slate-600 mx-auto mb-1.5" />
-                    <p className="text-xs font-bold text-slate-300">Tidak ada siswa ditemukan</p>
+                    <p className="text-xs font-bold text-slate-300">Tidak ada siswa sesuai filter</p>
                     <p className="text-[11px] text-slate-500 mt-0.5">
-                      Coba ubah nama pencarian atau pilih kelas di atas.
+                      Coba ubah kata kunci pencarian, kelas, atau filter status di atas.
                     </p>
                   </div>
                 ) : (
                   filteredStudents.map((st) => {
-                    const existingRecord = scannedMap.get(st.nisn);
+                    const cleanStNisn = String(st.nisn || '').trim();
+                    const existingRecord = scannedMap.get(cleanStNisn);
                     return (
                       <div
-                        key={st.id || st.nisn}
-                        className={`p-2.5 rounded-xl border transition-all flex items-center justify-between gap-2 ${
+                        key={st.id || cleanStNisn}
+                        className={`p-2.5 rounded-xl border transition-all flex flex-col sm:flex-row sm:items-center justify-between gap-2 ${
                           existingRecord
-                            ? 'bg-slate-900/80 border-emerald-900/40'
+                            ? 'bg-slate-900/90 border-emerald-800/60'
                             : 'bg-slate-900 border-slate-800 hover:border-amber-500/50'
                         }`}
                       >
@@ -676,47 +844,66 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
                           <div className={`w-8 h-8 rounded-lg flex items-center justify-center font-black text-xs shrink-0 ${
                             existingRecord ? 'bg-emerald-900/50 text-emerald-400 border border-emerald-700/50' : 'bg-slate-800 text-amber-400 border border-slate-700'
                           }`}>
-                            {st.name.substring(0, 2).toUpperCase()}
+                            {(st.name || 'S').substring(0, 2).toUpperCase()}
                           </div>
                           <div className="min-w-0">
-                            <div className="flex items-center gap-2">
+                            <div className="flex items-center gap-2 flex-wrap">
                               <h5 className="font-bold text-xs text-white truncate">{st.name}</h5>
                               <span className="text-[10px] font-extrabold bg-slate-800 text-amber-300 border border-slate-700 px-1.5 py-0.2 rounded shrink-0">
                                 {st.className}
                               </span>
                             </div>
-                            <div className="flex items-center gap-2 mt-0.5">
+                            <div className="flex items-center gap-2 mt-0.5 flex-wrap">
                               <span className="text-[10px] font-mono text-slate-400">
-                                NISN: {st.nisn}
+                                NISN: {cleanStNisn}
                               </span>
                               {existingRecord && (
-                                <span className="text-[10px] font-bold text-emerald-400 bg-emerald-950 px-1.5 py-0.2 rounded border border-emerald-800 flex items-center gap-1">
+                                <span className={`text-[10px] font-bold px-1.5 py-0.2 rounded border flex items-center gap-1 ${
+                                  existingRecord.status === 'Hadir'
+                                    ? 'text-emerald-300 bg-emerald-950 border-emerald-800'
+                                    : existingRecord.status === 'Izin'
+                                    ? 'text-amber-300 bg-amber-950 border-amber-800'
+                                    : existingRecord.status === 'Sakit'
+                                    ? 'text-blue-300 bg-blue-950 border-blue-800'
+                                    : 'text-rose-300 bg-rose-950 border-rose-800'
+                                }`}>
                                   <CheckCircle2 className="w-3 h-3" />
-                                  {existingRecord.status} ({existingRecord.time} WIB)
+                                  Tercatat: {existingRecord.status} ({existingRecord.time} WIB)
                                 </span>
                               )}
                             </div>
                           </div>
                         </div>
 
-                        {/* Quick Action Button */}
-                        <div className="shrink-0">
-                          {existingRecord ? (
-                            <span className="text-[10px] text-emerald-400 font-bold bg-emerald-950/80 px-2.5 py-1 rounded-lg border border-emerald-800">
-                              Sudah Presensi
-                            </span>
-                          ) : (
-                            <button
-                              type="button"
-                              onClick={() => handleProcessNisn(st.nisn, selectedStatus)}
-                              disabled={loading}
-                              className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg text-xs font-black shadow-xs cursor-pointer flex items-center gap-1 transition-transform active:scale-95 disabled:opacity-50"
-                              title={`Catat ${st.name} sebagai ${selectedStatus}`}
-                            >
-                              <CheckCircle2 className="w-3.5 h-3.5" />
-                              <span>Catat {selectedStatus}</span>
-                            </button>
-                          )}
+                        {/* Quick Status Action Buttons (Allows both initial recording & status update) */}
+                        <div className="flex items-center gap-1 shrink-0 flex-wrap sm:justify-end">
+                          {(['Hadir', 'Izin', 'Sakit', 'Alpa'] as AttendanceStatus[]).map((stt) => {
+                            const isCurrentRecordStatus = existingRecord?.status === stt;
+                            let btnStyle = 'bg-slate-800 hover:bg-slate-700 text-slate-300 border-slate-700';
+                            if (isCurrentRecordStatus) {
+                              if (stt === 'Hadir') btnStyle = 'bg-emerald-600 text-white border-emerald-500 ring-2 ring-emerald-400/40';
+                              if (stt === 'Izin') btnStyle = 'bg-amber-500 text-slate-950 border-amber-400 ring-2 ring-amber-400/40';
+                              if (stt === 'Sakit') btnStyle = 'bg-blue-600 text-white border-blue-500 ring-2 ring-blue-400/40';
+                              if (stt === 'Alpa') btnStyle = 'bg-rose-600 text-white border-rose-500 ring-2 ring-rose-400/40';
+                            } else if (!existingRecord && selectedStatus === stt) {
+                              if (stt === 'Hadir') btnStyle = 'bg-emerald-600/90 hover:bg-emerald-500 text-white border-emerald-500';
+                              if (stt === 'Izin') btnStyle = 'bg-amber-500/90 hover:bg-amber-400 text-slate-950 border-amber-400';
+                              if (stt === 'Sakit') btnStyle = 'bg-blue-600/90 hover:bg-blue-500 text-white border-blue-500';
+                              if (stt === 'Alpa') btnStyle = 'bg-rose-600/90 hover:bg-rose-500 text-white border-rose-500';
+                            }
+                            return (
+                              <button
+                                key={stt}
+                                type="button"
+                                onClick={() => handleProcessNisn(cleanStNisn, stt, true, st)}
+                                disabled={loading}
+                                className={`px-2.5 py-1 rounded-lg text-[11px] font-extrabold border transition-all cursor-pointer active:scale-95 disabled:opacity-50 ${btnStyle}`}
+                                title={existingRecord ? `Ubah status ${st.name} menjadi ${stt}` : `Catat ${st.name} sebagai ${stt}`}
+                              >
+                                {isCurrentRecordStatus ? `✓ ${stt}` : stt}
+                              </button>
+                            );
+                          })}
                         </div>
                       </div>
                     );
@@ -729,7 +916,7 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
 
         {loading && (
           <div className="absolute inset-0 bg-slate-950/80 backdrop-blur-xs flex items-center justify-center text-white gap-2 font-medium text-xs z-20">
-            <RefreshCw className="w-5 h-5 animate-spin text-emerald-400" /> Memproses & Menghubungkan ke Database...
+            <RefreshCw className="w-5 h-5 animate-spin text-emerald-400" /> Memproses & Menyimpan ke Database...
           </div>
         )}
       </div>
@@ -750,7 +937,7 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
         </div>
       )}
 
-      {/* Success Alert Popup (Stays open while camera is running) */}
+      {/* Success Alert Popup */}
       {scanResult && (
         <div className="p-3.5 bg-emerald-950/90 border-2 border-emerald-500/80 rounded-xl mb-3 animate-in fade-in slide-in-from-bottom-2 duration-200 shadow-lg text-white">
           <div className="flex items-start gap-3">
@@ -772,7 +959,9 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
               </div>
               <p className="text-[10px] text-emerald-400/90 font-semibold mt-2 italic flex items-center gap-1">
                 <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-ping"></span>
-                Kamera tetap terbuka & siap memindai kartu siswa berikutnya...
+                {scannerMode === 'manual'
+                  ? 'Presensi manual tersimpan. Silakan pilih siswa berikutnya...'
+                  : 'Kamera tetap terbuka & siap memindai kartu siswa berikutnya...'}
               </p>
             </div>
           </div>
@@ -792,26 +981,27 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
         </div>
       )}
 
-      {/* Quick Student Suggestions Chips */}
-      {studentsList.length > 0 && (
+      {/* Quick Student Suggestions Chips (Only shown in Camera / USB mode) */}
+      {scannerMode !== 'manual' && effectiveStudents.length > 0 && (
         <div className="mb-3">
           <span className="text-[11px] font-semibold block mb-1 text-slate-400">
             ⚡ Simulasi/Uji Coba Scan NISN Siswa:
           </span>
           <div className="flex flex-wrap gap-1 max-h-24 overflow-y-auto p-1.5 rounded-lg border bg-slate-950 border-slate-800">
-            {studentsList.slice(0, 10).map((st) => {
-              const isAlreadyScanned = scannedMap.has(st.nisn);
+            {effectiveStudents.slice(0, 10).map((st) => {
+              const cleanStNisn = String(st.nisn || '').trim();
+              const isAlreadyScanned = scannedMap.has(cleanStNisn);
               return (
                 <button
-                  key={st.id}
-                  onClick={() => handleProcessNisn(st.nisn)}
+                  key={st.id || cleanStNisn}
+                  onClick={() => handleProcessNisn(cleanStNisn, selectedStatus, false, st)}
                   className={`text-[10px] font-medium px-2 py-1 border rounded-md transition-colors text-left flex items-center gap-1 cursor-pointer ${
                     isAlreadyScanned
                       ? 'bg-slate-900 border-slate-800 text-slate-500 line-through'
                       : 'bg-slate-900 hover:bg-emerald-950 border-slate-700 text-slate-200'
                   }`}
                 >
-                  <span className={`font-mono font-bold ${isAlreadyScanned ? 'text-slate-500' : 'text-emerald-400'}`}>{st.nisn}</span> - {st.name} ({st.className})
+                  <span className={`font-mono font-bold ${isAlreadyScanned ? 'text-slate-500' : 'text-emerald-400'}`}>{cleanStNisn}</span> - {st.name} ({st.className})
                   {isAlreadyScanned && <CheckCircle2 className="w-3 h-3 text-emerald-500 shrink-0" />}
                 </button>
               );

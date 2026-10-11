@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { User, Student, ClassRoom, AttendanceRecord } from '../types';
 import { apiService } from '../services/apiService';
 import { getTodayWibDate, isTodayRecord } from '../utils/studentAuthHelper';
@@ -30,16 +30,39 @@ export const DismissalAttendanceSection: React.FC<DismissalAttendanceSectionProp
   const [selectedClassId, setSelectedClassId] = useState<string>(defaultClassId);
   const [dutyTeacherName, setDutyTeacherName] = useState<string>(user.name || 'Guru Jam Terakhir');
 
+  useEffect(() => {
+    if (!selectedClassId && (user.classId || classes[0]?.id)) {
+      setSelectedClassId(user.classId || classes[0]?.id || '');
+    }
+  }, [user.classId, classes, selectedClassId]);
+
   const todayStr = getTodayWibDate();
   const selectedClass = classes.find(c => c.id === selectedClassId);
-  const classStudents = students.filter(s => s.classId === selectedClassId || (selectedClass && s.className && s.className.trim().toLowerCase() === selectedClass.name.trim().toLowerCase()))
-    .sort((a, b) => a.name.localeCompare(b.name, 'id', { sensitivity: 'base' }));
+  const classStudents = useMemo(() => {
+    return students
+      .filter(s => s.classId === selectedClassId || (selectedClass && s.className && s.className.trim().toLowerCase() === selectedClass.name.trim().toLowerCase()))
+      .sort((a, b) => a.name.localeCompare(b.name, 'id', { sensitivity: 'base' }));
+  }, [students, selectedClassId, selectedClass]);
+
+  const classStudentNisns = useMemo(() => new Set(classStudents.map(s => (s.nisn || '').trim())), [classStudents]);
 
   // Today's attendance records for the selected class
-  const todayClassRecords = attendanceRecords.filter(a =>
-    (a.classId === selectedClassId || (selectedClass && a.className && a.className.trim().toLowerCase() === selectedClass.name.trim().toLowerCase())) &&
-    isTodayRecord(a.date)
-  );
+  const todayClassRecords = useMemo(() => {
+    return attendanceRecords.filter(a =>
+      (
+        a.classId === selectedClassId ||
+        (selectedClass && a.className && a.className.trim().toLowerCase() === selectedClass.name.trim().toLowerCase()) ||
+        classStudentNisns.has((a.nisn || '').trim())
+      ) &&
+      isTodayRecord(a.date)
+    );
+  }, [attendanceRecords, selectedClassId, selectedClass, classStudentNisns]);
+
+  const dirtyCheckoutNisnsRef = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    dirtyCheckoutNisnsRef.current.clear();
+  }, [selectedClassId]);
 
   // Map of NISN -> checkout checkbox state (true = Hadir Pulang, false = Bolos / Pulang Awal)
   const [checkedOutMap, setCheckedOutMap] = useState<{ [nisn: string]: boolean }>({});
@@ -52,33 +75,47 @@ export const DismissalAttendanceSection: React.FC<DismissalAttendanceSectionProp
 
   // Auto-select students who checked in ("Hadir") today whenever class or today's records change
   useEffect(() => {
-    const initialCheckedMap: { [nisn: string]: boolean } = {};
-    const initialNotesMap: { [nisn: string]: string } = {};
-
-    classStudents.forEach(st => {
-      const existing = todayClassRecords.find(r => r.nisn === st.nisn);
-      // AUTOMATIC SELECTION: If already checked out before OR if status morning was 'Hadir'
-      if (existing) {
-        if (existing.checkOutStatus === 'Pulang') {
-          initialCheckedMap[st.nisn] = true;
-        } else if (existing.checkOutStatus === 'Bolos / Pulang Awal') {
-          initialCheckedMap[st.nisn] = false;
-        } else {
-          // Default: if student was Hadir in the morning, auto-select them for checkout!
-          initialCheckedMap[st.nisn] = existing.status === 'Hadir';
+    setCheckedOutMap(prevChecked => {
+      const nextChecked: { [nisn: string]: boolean } = { ...prevChecked };
+      classStudents.forEach(st => {
+        const cleanNisn = (st.nisn || '').trim();
+        if (dirtyCheckoutNisnsRef.current.has(cleanNisn) && nextChecked[st.nisn] !== undefined) {
+          return;
         }
-        if (existing.notes) initialNotesMap[st.nisn] = existing.notes;
-      } else {
-        // If no record exists yet, default to false or true if assuming present
-        initialCheckedMap[st.nisn] = false;
-      }
+        const existing = todayClassRecords.find(r => (r.nisn || '').trim() === cleanNisn);
+        if (existing) {
+          if (existing.checkOutStatus === 'Pulang') {
+            nextChecked[st.nisn] = true;
+          } else if (existing.checkOutStatus === 'Bolos / Pulang Awal') {
+            nextChecked[st.nisn] = false;
+          } else {
+            nextChecked[st.nisn] = existing.status === 'Hadir';
+          }
+        } else {
+          nextChecked[st.nisn] = false;
+        }
+      });
+      return nextChecked;
     });
 
-    setCheckedOutMap(initialCheckedMap);
-    setCheckoutNotesMap(initialNotesMap);
-  }, [selectedClassId, attendanceRecords]);
+    setCheckoutNotesMap(prevNotes => {
+      const nextNotes: { [nisn: string]: string } = { ...prevNotes };
+      classStudents.forEach(st => {
+        const cleanNisn = (st.nisn || '').trim();
+        if (dirtyCheckoutNisnsRef.current.has(cleanNisn) && nextNotes[st.nisn] !== undefined) {
+          return;
+        }
+        const existing = todayClassRecords.find(r => (r.nisn || '').trim() === cleanNisn);
+        if (existing && existing.notes) {
+          nextNotes[st.nisn] = existing.notes;
+        }
+      });
+      return nextNotes;
+    });
+  }, [selectedClassId, classStudents, todayClassRecords]);
 
   const toggleStudentCheckout = (nisn: string) => {
+    dirtyCheckoutNisnsRef.current.add((nisn || '').trim());
     setCheckedOutMap(prev => ({
       ...prev,
       [nisn]: !prev[nisn]
@@ -88,8 +125,10 @@ export const DismissalAttendanceSection: React.FC<DismissalAttendanceSectionProp
   const handleSelectAllPresent = () => {
     const newMap = { ...checkedOutMap };
     classStudents.forEach(st => {
-      const morningRecord = todayClassRecords.find(r => r.nisn === st.nisn);
+      const cleanNisn = (st.nisn || '').trim();
+      const morningRecord = todayClassRecords.find(r => (r.nisn || '').trim() === cleanNisn);
       if (morningRecord && morningRecord.status === 'Hadir') {
+        dirtyCheckoutNisnsRef.current.add(cleanNisn);
         newMap[st.nisn] = true;
       }
     });
@@ -99,6 +138,7 @@ export const DismissalAttendanceSection: React.FC<DismissalAttendanceSectionProp
   const handleDeselectAll = () => {
     const newMap = { ...checkedOutMap };
     classStudents.forEach(st => {
+      dirtyCheckoutNisnsRef.current.add((st.nisn || '').trim());
       newMap[st.nisn] = false;
     });
     setCheckedOutMap(newMap);
@@ -115,7 +155,7 @@ export const DismissalAttendanceSection: React.FC<DismissalAttendanceSectionProp
     setErrorMsg(null);
 
     const payload = classStudents.map(st => ({
-      nisn: st.nisn,
+      nisn: (st.nisn || '').trim(),
       checkedOut: !!checkedOutMap[st.nisn],
       notes: checkoutNotesMap[st.nisn] || ''
     }));
@@ -130,6 +170,7 @@ export const DismissalAttendanceSection: React.FC<DismissalAttendanceSectionProp
     setSaving(false);
 
     if (res.success) {
+      dirtyCheckoutNisnsRef.current.clear();
       setSuccessMsg(res.message || 'Absensi jam pulang berhasil disimpan!');
       onRefreshData();
       setTimeout(() => setSuccessMsg(null), 4000);

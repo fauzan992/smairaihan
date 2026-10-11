@@ -527,8 +527,17 @@ export async function pushAllToSupabase(data: {
       }
     }
 
-    // 4. Attendance
-    const attendanceData = data.attendance.map(a => ({
+    // 4. Attendance (deduplicated by date + nisn with canonical ID)
+    const dedupAttMap = new Map<string, AttendanceRecord>();
+    data.attendance.forEach(a => {
+      const cleanNisn = String(a.nisn || '').trim();
+      if (!cleanNisn || !a.date) return;
+      const key = `${a.date}_${cleanNisn}`;
+      const canonicalId = `att-${a.date}-${cleanNisn}`;
+      dedupAttMap.set(key, { ...a, id: canonicalId, nisn: cleanNisn });
+    });
+
+    const attendanceData = Array.from(dedupAttMap.values()).map(a => ({
       id: a.id,
       student_id: a.studentId || '',
       nisn: a.nisn,
@@ -685,10 +694,10 @@ export async function pullAllFromSupabase(): Promise<{
       return decodeStudentFromSupabaseRow(s, existingLocal);
     });
 
-    const attendance: AttendanceRecord[] = (resAtt.data || []).map(a => ({
+    const rawAttendance: AttendanceRecord[] = (resAtt.data || []).map(a => ({
       id: a.id,
       studentId: a.student_id,
-      nisn: a.nisn,
+      nisn: String(a.nisn || '').trim(),
       studentName: a.student_name,
       classId: a.class_id,
       className: a.class_name,
@@ -702,6 +711,19 @@ export async function pullAllFromSupabase(): Promise<{
       checkOutStatus: a.check_out_status,
       checkOutBy: a.check_out_by
     }));
+
+    const dedupPulledAtt = new Map<string, AttendanceRecord>();
+    rawAttendance.forEach(a => {
+      const cleanNisn = String(a.nisn || '').trim();
+      if (!cleanNisn || !a.date) return;
+      const key = `${a.date}_${cleanNisn}`;
+      const canonicalId = `att-${a.date}-${cleanNisn}`;
+      const existing = dedupPulledAtt.get(key);
+      if (!existing || a.id === canonicalId) {
+        dedupPulledAtt.set(key, { ...a, id: canonicalId, nisn: cleanNisn });
+      }
+    });
+    const attendance: AttendanceRecord[] = Array.from(dedupPulledAtt.values());
 
     let settings: SchoolSettings | undefined = undefined;
     if (resSettings.data) {
@@ -733,7 +755,7 @@ export async function pullAllFromSupabase(): Promise<{
         hariLiburKhusus: savedBackup?.settings?.hariLiburKhusus || [
           { id: 'hol-1', date: '2026-08-17', name: 'HUT Kemerdekaan RI ke-81', isNational: true }
         ],
-        allowAbsenLibur: savedBackup?.settings?.allowAbsenLibur || false
+        allowAbsenLibur: savedBackup?.settings?.allowAbsenLibur !== undefined ? savedBackup.settings.allowAbsenLibur : true
       };
     }
 
@@ -910,23 +932,43 @@ export async function upsertAttendanceToSupabase(
   if (recList.length === 0) return { success: true, count: 0 };
 
   try {
-    const payload = recList.map(a => ({
-      id: a.id,
-      student_id: a.studentId || '',
-      nisn: String(a.nisn).trim(),
-      student_name: String(a.studentName || '').trim(),
-      class_id: a.classId || '',
-      class_name: a.className || '',
-      date: a.date,
-      time: a.time || '-',
-      status: a.status,
-      notes: a.notes || '',
-      recorded_by: a.recordedBy || 'System',
-      recorded_by_role: a.recordedByRole || 'guru',
-      check_out_time: a.checkOutTime || '-',
-      check_out_status: a.checkOutStatus || '-',
-      check_out_by: a.checkOutBy || '-'
-    }));
+    const dedupMap = new Map<string, any>();
+    const nonCanonicalIdsToDelete: string[] = [];
+
+    recList.forEach(a => {
+      const cleanNisn = String(a.nisn || '').trim();
+      if (!cleanNisn || !a.date) return;
+      const canonicalId = `att-${a.date}-${cleanNisn}`;
+      if (a.id && a.id !== canonicalId) {
+        nonCanonicalIdsToDelete.push(a.id);
+      }
+      dedupMap.set(canonicalId, {
+        id: canonicalId,
+        student_id: a.studentId || '',
+        nisn: cleanNisn,
+        student_name: String(a.studentName || '').trim(),
+        class_id: a.classId || '',
+        class_name: a.className || '',
+        date: a.date,
+        time: a.time || '-',
+        status: a.status,
+        notes: a.notes || '',
+        recorded_by: a.recordedBy || 'System',
+        recorded_by_role: a.recordedByRole || 'guru',
+        check_out_time: a.checkOutTime || '-',
+        check_out_status: a.checkOutStatus || '-',
+        check_out_by: a.checkOutBy || '-'
+      });
+    });
+
+    const payload = Array.from(dedupMap.values());
+    if (payload.length === 0) return { success: true, count: 0 };
+
+    if (nonCanonicalIdsToDelete.length > 0) {
+      try {
+        await supabase.from('attendance').delete().in('id', nonCanonicalIdsToDelete);
+      } catch {}
+    }
 
     let { error } = await supabase.from('attendance').upsert(payload, { onConflict: 'id' });
     if (error && error.message && (error.message.includes('check_out') || error.message.includes('recorded_by_role'))) {

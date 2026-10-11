@@ -1179,28 +1179,46 @@ export const apiService = {
     return { success: true, message: 'Catatan BK berhasil dihapus.' };
   },
 
-  // Attendance Scanning
-  async scanBarcode(nisn: string, status: AttendanceStatus = 'Hadir', notes: string = '', recordedBy: string = 'Scan QR Code', recordedByRole: string = 'admin'): Promise<{ success: boolean; record?: AttendanceRecord; student?: Student; error?: string; message?: string }> {
+  // Attendance Scanning & Single Manual Attendance
+  async scanBarcode(
+    nisn: string,
+    status: AttendanceStatus = 'Hadir',
+    notes: string = '',
+    recordedBy: string = 'Scan QR Code',
+    recordedByRole: string = 'admin',
+    options?: { isManual?: boolean; student?: Partial<Student> }
+  ): Promise<{ success: boolean; record?: AttendanceRecord; student?: Student; error?: string; message?: string }> {
     const cleanNisn = String(nisn).trim();
     const res = await safeFetchJson<{ record?: AttendanceRecord; student?: Student; message?: string }>('/api/attendance/scan', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ nisn: cleanNisn, status, notes, recordedBy, recordedByRole })
+      body: JSON.stringify({
+        nisn: cleanNisn,
+        status,
+        notes,
+        recordedBy,
+        recordedByRole,
+        isManual: options?.isManual || false,
+        student: options?.student
+      })
     });
     if (res.ok && res.data) {
       if (res.data.record) {
         try {
+          const canonicalRecord: AttendanceRecord = {
+            ...res.data.record,
+            id: `att-${res.data.record.date}-${cleanNisn}`,
+            nisn: cleanNisn
+          };
           const currentLocal = getLocalAttendance();
-          const existingIdx = currentLocal.findIndex(r => (r.nisn || '').trim() === cleanNisn && (r.date === res.data!.record!.date || isTodayRecord(r.date)));
-          if (existingIdx !== -1) {
-            currentLocal[existingIdx] = res.data.record;
-          } else {
-            currentLocal.unshift(res.data.record);
-          }
-          saveLocalAttendance(currentLocal);
+          const filteredLocal = currentLocal.filter(
+            r => !((r.nisn || '').trim() === cleanNisn && (r.date === canonicalRecord.date || isTodayRecord(r.date)))
+          );
+          filteredLocal.unshift(canonicalRecord);
+          saveLocalAttendance(filteredLocal);
 
           // Direct browser Supabase sync to guarantee durability across environments
-          await upsertAttendanceToBrowserSupabase(res.data.record);
+          await upsertAttendanceToBrowserSupabase(canonicalRecord);
         } catch (sbErr) {
           console.warn('Notice syncing scan to Supabase browser client:', sbErr);
         }
@@ -1208,11 +1226,23 @@ export const apiService = {
       return { success: true, record: res.data.record, student: res.data.student, message: res.data.message };
     }
 
-    // Client mode attendance scanning
+    // Client mode attendance scanning fallback
     const students = getLocalStudents();
-    const student = students.find(s => (s.nisn || '').trim() === cleanNisn);
+    let student = students.find(s => (s.nisn || '').trim() === cleanNisn);
+    if (!student && options?.student && options.student.name) {
+      student = {
+        id: options.student.id || `std-${cleanNisn}`,
+        nisn: cleanNisn,
+        name: options.student.name,
+        gender: options.student.gender || 'L',
+        classId: options.student.classId || 'cls-1',
+        className: options.student.className || 'X 1',
+        parentName: options.student.parentName || 'Wali Murid',
+        parentPhone: options.student.parentPhone || '-'
+      };
+    }
     if (!student) {
-      return { success: false, error: `Siswa dengan NISN ${nisn} tidak ditemukan dalam database.` };
+      return { success: false, error: res.error || `Siswa dengan NISN ${nisn} tidak ditemukan dalam database.` };
     }
 
     const dateStr = getTodayWibDate();
@@ -1223,6 +1253,7 @@ export const apiService = {
       timeStr = new Date().toTimeString().split(' ')[0];
     }
 
+    const canonicalId = `att-${dateStr}-${cleanNisn}`;
     const records = getLocalAttendance();
     const existingIndex = records.findIndex(r => (r.nisn || '').trim() === cleanNisn && (r.date === dateStr || isTodayRecord(r.date)));
 
@@ -1230,18 +1261,20 @@ export const apiService = {
     if (existingIndex !== -1) {
       record = {
         ...records[existingIndex],
+        id: canonicalId,
+        nisn: cleanNisn,
         status,
         time: timeStr,
-        notes: notes || records[existingIndex].notes,
+        notes: notes !== undefined && notes !== '' ? notes : records[existingIndex].notes,
         recordedBy,
         recordedByRole
       };
       records[existingIndex] = record;
     } else {
       record = {
-        id: `att-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
+        id: canonicalId,
         studentId: student.id,
-        nisn: student.nisn,
+        nisn: cleanNisn,
         studentName: student.name,
         classId: student.classId,
         className: student.className,
@@ -1290,11 +1323,25 @@ export const apiService = {
 
         // Merge records so locally scanned records or recent attendances are preserved
         const mergedMap = new Map<string, AttendanceRecord>();
-        serverRecords.forEach(r => mergedMap.set(`${r.date}_${String(r.nisn).trim()}`, r));
+        serverRecords.forEach(r => {
+          const cleanNisn = String(r.nisn || '').trim();
+          if (!cleanNisn || !r.date) return;
+          mergedMap.set(`${r.date}_${cleanNisn}`, {
+            ...r,
+            id: `att-${r.date}-${cleanNisn}`,
+            nisn: cleanNisn
+          });
+        });
         localRecords.forEach(r => {
-          const key = `${r.date}_${String(r.nisn).trim()}`;
+          const cleanNisn = String(r.nisn || '').trim();
+          if (!cleanNisn || !r.date) return;
+          const key = `${r.date}_${cleanNisn}`;
           if (!mergedMap.has(key)) {
-            mergedMap.set(key, r);
+            mergedMap.set(key, {
+              ...r,
+              id: `att-${r.date}-${cleanNisn}`,
+              nisn: cleanNisn
+            });
           }
         });
 
@@ -1325,7 +1372,7 @@ export const apiService = {
 
           if (sbAtt && sbAtt.length > 0) {
             const mapped: AttendanceRecord[] = sbAtt.map((r: any) => ({
-              id: r.id,
+              id: `att-${r.date}-${String(r.nisn || '').trim()}`,
               studentId: r.student_id || '',
               nisn: String(r.nisn || '').trim(),
               studentName: String(r.student_name || '').trim(),
@@ -1365,8 +1412,22 @@ export const apiService = {
   },
 
   // Bulk manual attendance update
-  async saveBulkAttendance(recordsInput: { nisn: string; status: AttendanceStatus; notes?: string }[], date?: string, recordedBy?: string, recordedByRole?: string): Promise<{ success: boolean; message?: string; error?: string }> {
-    const res = await safeFetchJson<{ message?: string }>('/api/attendance/manual', {
+  async saveBulkAttendance(
+    recordsInput: {
+      nisn: string;
+      status: AttendanceStatus;
+      notes?: string;
+      checkOutStatus?: 'Pulang' | 'Bolos / Pulang Awal' | 'Belum Pulang' | '-';
+      checkOutTime?: string;
+      studentName?: string;
+      classId?: string;
+      className?: string;
+    }[],
+    date?: string,
+    recordedBy?: string,
+    recordedByRole?: string
+  ): Promise<{ success: boolean; message?: string; error?: string }> {
+    const res = await safeFetchJson<{ message?: string; records?: AttendanceRecord[] }>('/api/attendance/manual', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ records: recordsInput, date, recordedBy, recordedByRole })
@@ -1383,34 +1444,56 @@ export const apiService = {
     const currentRecords = getLocalAttendance();
     const syncedRecords: AttendanceRecord[] = [];
 
-    for (const item of recordsInput) {
-      const cleanItemNisn = String(item.nisn).trim();
-      const std = students.find(s => (s.nisn || '').trim() === cleanItemNisn);
+    if (res.ok && res.data?.records && res.data.records.length > 0) {
+      for (const srvRec of res.data.records) {
+        const cleanItemNisn = String(srvRec.nisn || '').trim();
+        const canonicalId = `att-${srvRec.date}-${cleanItemNisn}`;
+        const normalizedRec: AttendanceRecord = { ...srvRec, id: canonicalId, nisn: cleanItemNisn };
+        const idx = currentRecords.findIndex(r => (r.nisn || '').trim() === cleanItemNisn && (r.date === srvRec.date || isTodayRecord(r.date)));
+        if (idx !== -1) {
+          currentRecords[idx] = normalizedRec;
+        } else {
+          currentRecords.unshift(normalizedRec);
+        }
+        syncedRecords.push(normalizedRec);
+      }
+    } else {
+      for (const item of recordsInput) {
+        const cleanItemNisn = String(item.nisn).trim();
+        const std = students.find(s => (s.nisn || '').trim() === cleanItemNisn);
+        const canonicalId = `att-${dateStr}-${cleanItemNisn}`;
 
-      const idx = currentRecords.findIndex(r => (r.nisn || '').trim() === cleanItemNisn && (r.date === dateStr || isTodayRecord(r.date)));
-      if (idx !== -1) {
-        currentRecords[idx].status = item.status;
-        currentRecords[idx].notes = item.notes !== undefined ? item.notes : currentRecords[idx].notes;
-        currentRecords[idx].recordedBy = recordedBy || currentRecords[idx].recordedBy;
-        currentRecords[idx].recordedByRole = recordedByRole || currentRecords[idx].recordedByRole;
-        syncedRecords.push(currentRecords[idx]);
-      } else if (std) {
-        const newRec: AttendanceRecord = {
-          id: `att-${dateStr}-${std.nisn}`,
-          studentId: std.id,
-          nisn: std.nisn,
-          studentName: std.name,
-          classId: std.classId,
-          className: std.className,
-          date: dateStr,
-          time: item.status === 'Hadir' ? timeStr : '-',
-          status: item.status,
-          notes: item.notes || '',
-          recordedBy: recordedBy || 'Guru Kelas',
-          recordedByRole: recordedByRole || 'guru'
-        };
-        currentRecords.unshift(newRec);
-        syncedRecords.push(newRec);
+        const idx = currentRecords.findIndex(r => (r.nisn || '').trim() === cleanItemNisn && (r.date === dateStr || isTodayRecord(r.date)));
+        if (idx !== -1) {
+          currentRecords[idx].id = canonicalId;
+          currentRecords[idx].nisn = cleanItemNisn;
+          currentRecords[idx].status = item.status;
+          currentRecords[idx].notes = item.notes !== undefined ? item.notes : currentRecords[idx].notes;
+          currentRecords[idx].recordedBy = recordedBy || currentRecords[idx].recordedBy;
+          currentRecords[idx].recordedByRole = recordedByRole || currentRecords[idx].recordedByRole;
+          if (item.checkOutStatus !== undefined) currentRecords[idx].checkOutStatus = item.checkOutStatus;
+          if (item.checkOutTime !== undefined) currentRecords[idx].checkOutTime = item.checkOutTime;
+          syncedRecords.push(currentRecords[idx]);
+        } else if (std || item.studentName) {
+          const newRec: AttendanceRecord = {
+            id: canonicalId,
+            studentId: std?.id || `std-${cleanItemNisn}`,
+            nisn: cleanItemNisn,
+            studentName: std?.name || item.studentName || '',
+            classId: std?.classId || item.classId || '',
+            className: std?.className || item.className || '',
+            date: dateStr,
+            time: timeStr,
+            status: item.status,
+            notes: item.notes || '',
+            recordedBy: recordedBy || 'Guru Kelas',
+            recordedByRole: recordedByRole || 'guru',
+            checkOutStatus: item.checkOutStatus,
+            checkOutTime: item.checkOutTime
+          };
+          currentRecords.unshift(newRec);
+          syncedRecords.push(newRec);
+        }
       }
     }
 
