@@ -1,11 +1,12 @@
 import React, { useState, useMemo, useEffect } from 'react';
+import * as XLSX from 'xlsx';
 import { Student, ClassRoom, AttendanceRecord, BKNote, User, SchoolSettings } from '../types';
 import { apiService } from '../services/apiService';
 import { SchoolLogo } from './SchoolLogo';
 import {
   Heart, AlertTriangle, ShieldAlert, CheckCircle2, Search, Filter, Plus,
   FileText, Mail, Calendar, UserCheck, Phone, RefreshCw, Printer, Edit, Trash2,
-  X, ChevronRight, Award, MessageSquare, Clock, UserX, School
+  X, ChevronRight, Award, MessageSquare, Clock, UserX, School, Download, ExternalLink
 } from 'lucide-react';
 
 interface BKCounselingSectionProps {
@@ -27,10 +28,15 @@ export const BKCounselingSection: React.FC<BKCounselingSectionProps> = ({
 }) => {
   const [activeSubTab, setActiveSubTab] = useState<'monitoring' | 'history' | 'letter'>('monitoring');
 
-  // Filters
+  // Filters for Monitoring Subtab
   const [selectedClass, setSelectedClass] = useState<string>('ALL');
   const [riskFilter, setRiskFilter] = useState<'ALL' | 'HIGH' | 'MEDIUM' | 'LOW'>('ALL');
   const [searchQuery, setSearchQuery] = useState<string>('');
+
+  // Filters for History Subtab
+  const [historySearchQuery, setHistorySearchQuery] = useState<string>('');
+  const [historyCategoryFilter, setHistoryCategoryFilter] = useState<string>('ALL');
+  const [historySpFilter, setHistorySpFilter] = useState<string>('ALL');
 
   const [schoolSettings, setSchoolSettings] = useState<SchoolSettings | null>(() => {
     if (typeof window !== 'undefined') {
@@ -96,10 +102,18 @@ export const BKCounselingSection: React.FC<BKCounselingSectionProps> = ({
     followUpDate: ''
   });
 
-  // Compute attendance stats per student
+  // Compute attendance stats per student with robust trimmed comparison
   const studentRiskList = useMemo(() => {
     return students.map(student => {
-      const studentRecords = attendanceRecords.filter(r => r.studentId === student.id || r.nisn === student.nisn);
+      const sId = (student.id || '').trim();
+      const sNisn = (student.nisn || '').trim();
+
+      const studentRecords = attendanceRecords.filter(r => {
+        const rId = (r.studentId || '').trim();
+        const rNisn = (r.nisn || '').trim();
+        return (sId && rId === sId) || (sNisn && rNisn === sNisn);
+      });
+
       const hadir = studentRecords.filter(r => r.status === 'Hadir').length;
       const sakit = studentRecords.filter(r => r.status === 'Sakit').length;
       const izin = studentRecords.filter(r => r.status === 'Izin').length;
@@ -116,7 +130,11 @@ export const BKCounselingSection: React.FC<BKCounselingSectionProps> = ({
       }
 
       // Check existing BK notes for this student
-      const studentNotes = bkNotes.filter(n => n.studentId === student.id || n.nisn === student.nisn);
+      const studentNotes = bkNotes.filter(n => {
+        const nId = (n.studentId || '').trim();
+        const nNisn = (n.nisn || '').trim();
+        return (sId && nId === sId) || (sNisn && nNisn === sNisn);
+      });
 
       return {
         student,
@@ -136,11 +154,35 @@ export const BKCounselingSection: React.FC<BKCounselingSectionProps> = ({
       const matchSearch =
         item.student.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
         item.student.nisn.includes(searchQuery) ||
-        item.student.className.toLowerCase().includes(searchQuery.toLowerCase());
+        (item.student.className && item.student.className.toLowerCase().includes(searchQuery.toLowerCase()));
 
       return matchClass && matchRisk && matchSearch;
-    }).sort((a, b) => a.student.name.localeCompare(b.student.name, 'id', { sensitivity: 'base' }));
+    }).sort((a, b) => {
+      // Prioritize High risk first, then medium, then low, then alphabetical
+      const weight = { HIGH: 3, MEDIUM: 2, LOW: 1 };
+      const diff = weight[b.riskLevel] - weight[a.riskLevel];
+      if (diff !== 0) return diff;
+      return a.student.name.localeCompare(b.student.name, 'id', { sensitivity: 'base' });
+    });
   }, [studentRiskList, selectedClass, riskFilter, searchQuery]);
+
+  // Filtered BK Notes for History Subtab
+  const filteredBkNotes = useMemo(() => {
+    return bkNotes.filter(n => {
+      const q = historySearchQuery.toLowerCase().trim();
+      const matchSearch = !q ||
+        n.studentName.toLowerCase().includes(q) ||
+        n.nisn.includes(q) ||
+        n.className.toLowerCase().includes(q) ||
+        (n.note && n.note.toLowerCase().includes(q)) ||
+        (n.actionTaken && n.actionTaken.toLowerCase().includes(q));
+
+      const matchCategory = historyCategoryFilter === 'ALL' || n.category === historyCategoryFilter;
+      const matchSp = historySpFilter === 'ALL' || (n.spLevel || 'Tanpa SP') === historySpFilter;
+
+      return matchSearch && matchCategory && matchSp;
+    });
+  }, [bkNotes, historySearchQuery, historyCategoryFilter, historySpFilter]);
 
   // Overall BK Dashboard Metrics
   const metrics = useMemo(() => {
@@ -152,7 +194,7 @@ export const BKCounselingSection: React.FC<BKCounselingSectionProps> = ({
     return { highRiskCount, mediumRiskCount, totalBKNotes, totalSPCount };
   }, [studentRiskList, bkNotes]);
 
-  // Handle open Form Note for a student
+  // Handle open Form Note for a specific student or from existing note
   const handleOpenNoteModal = (studentItem?: { student: Student; riskLevel: 'HIGH' | 'MEDIUM' | 'LOW' }, existingNote?: BKNote) => {
     if (existingNote) {
       setEditingNote(existingNote);
@@ -175,6 +217,18 @@ export const BKCounselingSection: React.FC<BKCounselingSectionProps> = ({
         note: '',
         actionTaken: '',
         spLevel: studentItem.riskLevel === 'HIGH' ? 'SP-1' : 'Tanpa SP',
+        followUpDate: ''
+      });
+    } else {
+      // General new note without preselected student
+      setEditingNote(null);
+      setSelectedStudentForAction(null);
+      setNoteForm({
+        category: 'Konseling Individual',
+        statusResiko: 'Sedang',
+        note: '',
+        actionTaken: '',
+        spLevel: 'Tanpa SP',
         followUpDate: ''
       });
     }
@@ -237,6 +291,8 @@ export const BKCounselingSection: React.FC<BKCounselingSectionProps> = ({
       counselorName: user?.name || 'Ibu Rahmawati, S.Psi',
       reason: 'Koordinasi dan tindak lanjut penanganan kedisiplinan serta presensi ketidakhadiran siswa di sekolah.'
     });
+    // Immediately switch to the letter generator tab and show popup
+    setActiveSubTab('letter');
     setShowLetterModal(true);
   };
 
@@ -266,8 +322,86 @@ export const BKCounselingSection: React.FC<BKCounselingSectionProps> = ({
     }
   };
 
+  // Export BK Notes to Excel (.xlsx)
+  const handleExportBKNotesToExcel = () => {
+    if (bkNotes.length === 0) {
+      alert('Tidak ada catatan BK untuk diekspor.');
+      return;
+    }
+    const data = filteredBkNotes.map((n, idx) => ({
+      'No': idx + 1,
+      'Tanggal': n.date,
+      'Waktu': n.time || '-',
+      'Nama Siswa': n.studentName,
+      'NISN': n.nisn,
+      'Kelas': n.className,
+      'Jenis Bimbingan': n.category,
+      'Tingkat Risiko': n.statusResiko,
+      'Tingkat SP': n.spLevel || 'Tanpa SP',
+      'Uraian Masalah': n.note,
+      'Tindakan & Komitmen': n.actionTaken,
+      'Tanggal Evaluasi': n.followUpDate || '-',
+      'Konselor BK': n.counselorName
+    }));
+    const ws = XLSX.utils.json_to_sheet(data);
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, 'Histori Catatan BK');
+    XLSX.writeFile(wb, `Rekap_Catatan_BK_${new Date().toISOString().split('T')[0]}.xlsx`);
+  };
+
+  // Export At-Risk Students to Excel (.xlsx)
+  const handleExportRiskStudentsToExcel = () => {
+    if (filteredRiskStudents.length === 0) {
+      alert('Tidak ada data siswa untuk diekspor.');
+      return;
+    }
+    const data = filteredRiskStudents.map((item, idx) => ({
+      'No': idx + 1,
+      'Nama Siswa': item.student.name,
+      'NISN': item.student.nisn,
+      'Kelas': item.student.className,
+      'Nama Ortu/Wali': item.student.parentName || '-',
+      'No HP Ortu': item.student.parentPhone || '-',
+      'Hadir': item.stats.hadir,
+      'Sakit': item.stats.sakit,
+      'Izin': item.stats.izin,
+      'Alpa': item.stats.alpa,
+      'Terlambat': item.stats.terlambat,
+      'Total Tidak Hadir': item.stats.totalAbsent,
+      'Status Risiko BK': item.riskLevel === 'HIGH' ? 'Tinggi (Kritis)' : item.riskLevel === 'MEDIUM' ? 'Sedang (Waspada)' : 'Rendah (Aman)',
+      'Penanganan Terakhir': item.latestNote ? `${item.latestNote.category} (${item.latestNote.date})` : 'Belum Ada'
+    }));
+    const ws = XLSX.utils.json_to_sheet(data);
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, 'Monitoring Risiko BK');
+    XLSX.writeFile(wb, `Monitoring_Risiko_Siswa_BK_${new Date().toISOString().split('T')[0]}.xlsx`);
+  };
+
   return (
     <div className="space-y-6">
+      {/* Print CSS to isolate official letter when printed */}
+      <style>{`
+        @media print {
+          body * {
+            visibility: hidden !important;
+          }
+          #printable-call-letter, #printable-call-letter * {
+            visibility: visible !important;
+          }
+          #printable-call-letter {
+            position: fixed !important;
+            left: 0 !important;
+            top: 0 !important;
+            width: 100% !important;
+            margin: 0 !important;
+            padding: 24px !important;
+            border: none !important;
+            box-shadow: none !important;
+            background: white !important;
+          }
+        }
+      `}</style>
+
       {/* Header Banner */}
       <div className="bg-gradient-to-r from-teal-900 via-emerald-900 to-slate-900 text-white rounded-3xl p-6 shadow-xl border border-teal-800/80 relative overflow-hidden">
         <div className="absolute right-0 top-0 translate-x-8 -translate-y-8 opacity-10 pointer-events-none">
@@ -276,7 +410,7 @@ export const BKCounselingSection: React.FC<BKCounselingSectionProps> = ({
 
         <div className="relative z-10 flex flex-col md:flex-row justify-between items-start md:items-center gap-4">
           <div className="space-y-1.5 max-w-2xl">
-            <div className="inline-flex items-center gap-2 px-3 py-1 bg-teal-800/80 text-amber-300 border border-teal-600/80 rounded-full text-xs font-bold uppercase tracking-widest">
+            <div className="inline-flex items-center gap-2 px-3 py-1 bg-teal-800/80 text-amber-300 border border-teal-600/80 rounded-full text-xs font-bold uppercase tracking-widest shadow-2xs">
               <Heart className="w-3.5 h-3.5 fill-amber-300" /> Pusat Bimbingan & Konseling (BK) Presensi
             </div>
             <h2 className="text-xl md:text-2xl font-black text-white">
@@ -287,13 +421,21 @@ export const BKCounselingSection: React.FC<BKCounselingSectionProps> = ({
             </p>
           </div>
 
-          <div className="flex items-center gap-2 bg-emerald-950/80 p-3 rounded-2xl border border-teal-700/80">
-            <div className="w-10 h-10 rounded-xl bg-amber-400 text-slate-950 font-black flex items-center justify-center text-sm shadow-sm shrink-0">
-              BK
-            </div>
-            <div className="text-left">
-              <p className="text-xs font-extrabold text-amber-300">{user?.name || 'Ibu Rahmawati, S.Psi'}</p>
-              <p className="text-[10px] text-teal-200">Konselor & Guru BK Sekolah</p>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              onClick={() => handleOpenNoteModal()}
+              className="flex items-center gap-2 px-4 py-2.5 bg-amber-400 hover:bg-amber-300 text-slate-950 font-black text-xs rounded-2xl shadow-md transition-transform hover:scale-105 cursor-pointer border border-amber-300"
+            >
+              <Plus className="w-4 h-4" /> Catatan Konseling Baru
+            </button>
+            <div className="flex items-center gap-2 bg-emerald-950/80 p-2.5 px-3 rounded-2xl border border-teal-700/80">
+              <div className="w-9 h-9 rounded-xl bg-teal-400 text-slate-950 font-black flex items-center justify-center text-xs shadow-xs shrink-0">
+                BK
+              </div>
+              <div className="text-left">
+                <p className="text-xs font-extrabold text-amber-300">{user?.name || 'Ibu Rahmawati, S.Psi'}</p>
+                <p className="text-[10px] text-teal-200">Guru BK & Konselor Sekolah</p>
+              </div>
             </div>
           </div>
         </div>
@@ -433,9 +575,26 @@ export const BKCounselingSection: React.FC<BKCounselingSectionProps> = ({
               </select>
             </div>
 
-            <p className="text-xs text-slate-500 font-medium self-end md:self-auto">
-              Menampilkan <strong>{filteredRiskStudents.length}</strong> siswa
-            </p>
+            <div className="flex flex-wrap items-center gap-2 self-end md:self-auto">
+              <button
+                type="button"
+                onClick={handleExportRiskStudentsToExcel}
+                className="flex items-center gap-1.5 px-3 py-2 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-300 rounded-xl text-xs font-bold transition-colors cursor-pointer"
+                title="Ekspor Data Siswa Berisiko ke Excel"
+              >
+                <Download className="w-3.5 h-3.5" /> Ekspor Excel
+              </button>
+              <button
+                type="button"
+                onClick={() => handleOpenNoteModal()}
+                className="flex items-center gap-1.5 px-3 py-2 bg-teal-700 hover:bg-teal-800 text-white rounded-xl text-xs font-bold shadow-xs transition-colors cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" /> + Catatan Konseling
+              </button>
+              <p className="text-xs text-slate-500 font-medium ml-1">
+                Total <strong>{filteredRiskStudents.length}</strong> siswa
+              </p>
+            </div>
           </div>
 
           {/* Table list */}
@@ -574,24 +733,80 @@ export const BKCounselingSection: React.FC<BKCounselingSectionProps> = ({
       {/* SUBTAB 2: HISTORI CATATAN BK */}
       {activeSubTab === 'history' && (
         <div className="bg-white rounded-2xl border border-slate-200 shadow-xs p-5 space-y-4">
-          <div className="flex justify-between items-center pb-3 border-b border-slate-100">
+          <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3 pb-3 border-b border-slate-100">
             <div>
               <h3 className="font-bold text-slate-900 text-base flex items-center gap-2">
                 <FileText className="w-5 h-5 text-teal-700" /> Log Histori Catatan Bimbingan BK
               </h3>
               <p className="text-xs text-slate-500">
-                Arsip seluruh catatan penanganan, bimbingan individual, dan pemanggilan orang tua yang telah diterbitkan.
+                Arsip seluruh catatan penanganan, bimbingan individual, dan pemanggilan orang tua yang telah diterbitkan ({filteredBkNotes.length} dari {bkNotes.length} Catatan).
               </p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={handleExportBKNotesToExcel}
+                className="flex items-center gap-1.5 px-3 py-2 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-300 rounded-xl text-xs font-bold transition-colors cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5" /> Ekspor Catatan BK (.xlsx)
+              </button>
+              <button
+                type="button"
+                onClick={() => handleOpenNoteModal()}
+                className="flex items-center gap-1.5 px-3 py-2 bg-teal-700 hover:bg-teal-800 text-white rounded-xl text-xs font-bold shadow-xs transition-colors cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" /> + Catatan Baru
+              </button>
             </div>
           </div>
 
+          {/* History Search & Filter Bar */}
+          <div className="flex flex-wrap items-center gap-2.5 pb-2">
+            <div className="relative flex-1 min-w-[200px]">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
+              <input
+                type="text"
+                placeholder="Cari siswa, NISN, kelas, atau isi catatan..."
+                value={historySearchQuery}
+                onChange={(e) => setHistorySearchQuery(e.target.value)}
+                className="w-full pl-9 pr-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-medium focus:ring-1 focus:ring-teal-500 focus:bg-white focus:outline-none"
+              />
+            </div>
+
+            <select
+              value={historyCategoryFilter}
+              onChange={(e) => setHistoryCategoryFilter(e.target.value)}
+              className="py-2 px-3 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-700 focus:outline-none"
+            >
+              <option value="ALL">Semua Jenis Bimbingan</option>
+              <option value="Konseling Individual">Konseling Individual</option>
+              <option value="Pemanggilan Orang Tua">Pemanggilan Orang Tua</option>
+              <option value="Surat Peringatan (SP)">Surat Peringatan (SP)</option>
+              <option value="Home Visit">Home Visit</option>
+              <option value="Konseling Akademik/Sikap">Konseling Akademik/Sikap</option>
+            </select>
+
+            <select
+              value={historySpFilter}
+              onChange={(e) => setHistorySpFilter(e.target.value)}
+              className="py-2 px-3 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-700 focus:outline-none"
+            >
+              <option value="ALL">Semua Tingkat SP</option>
+              <option value="Tanpa SP">Tanpa SP</option>
+              <option value="SP-1">Surat Peringatan 1 (SP-1)</option>
+              <option value="SP-2">Surat Peringatan 2 (SP-2)</option>
+              <option value="SP-3">Surat Peringatan 3 (SP-3)</option>
+            </select>
+          </div>
+
           <div className="space-y-3">
-            {bkNotes.length === 0 ? (
+            {filteredBkNotes.length === 0 ? (
               <div className="text-center py-12 text-slate-400 bg-slate-50 rounded-2xl border border-dashed border-slate-200">
-                Belum ada catatan Bimbingan Konseling yang tersimpan.
+                Tidak ada catatan Bimbingan Konseling yang sesuai kriteria pencarian.
               </div>
             ) : (
-              bkNotes.map(note => (
+              filteredBkNotes.map(note => (
                 <div key={note.id} className="p-4 bg-slate-50 border border-slate-200 rounded-2xl space-y-3 hover:border-teal-300 transition-all">
                   <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-2 border-b border-slate-200/80 pb-2">
                     <div className="flex items-center gap-2">
@@ -650,13 +865,13 @@ export const BKCounselingSection: React.FC<BKCounselingSectionProps> = ({
                     <div className="flex gap-2">
                       <button
                         onClick={() => handleOpenNoteModal(undefined, note)}
-                        className="px-2.5 py-1 bg-white hover:bg-blue-50 text-blue-600 border border-slate-200 rounded-lg font-bold flex items-center gap-1 cursor-pointer"
+                        className="px-2.5 py-1 bg-white hover:bg-blue-50 text-blue-600 border border-slate-200 rounded-lg font-bold flex items-center gap-1 cursor-pointer transition-colors"
                       >
                         <Edit className="w-3.5 h-3.5" /> Edit
                       </button>
                       <button
                         onClick={() => handleDeleteNote(note)}
-                        className="px-2.5 py-1 bg-white hover:bg-rose-50 text-rose-600 border border-slate-200 rounded-lg font-bold flex items-center gap-1 cursor-pointer"
+                        className="px-2.5 py-1 bg-white hover:bg-rose-50 text-rose-600 border border-slate-200 rounded-lg font-bold flex items-center gap-1 cursor-pointer transition-colors"
                       >
                         <Trash2 className="w-3.5 h-3.5" /> Hapus
                       </button>
@@ -789,7 +1004,7 @@ export const BKCounselingSection: React.FC<BKCounselingSectionProps> = ({
             </div>
 
             {/* Right Printable Official Letter Live Preview */}
-            <div className="bg-white p-8 rounded-2xl border-2 border-slate-300 shadow-md font-serif text-slate-900 text-xs space-y-4 printable-call-letter">
+            <div id="printable-call-letter" className="bg-white p-8 rounded-2xl border-2 border-slate-300 shadow-md font-serif text-slate-900 text-xs space-y-4 printable-call-letter">
               {/* Kop Surat Sekolah */}
               <div className="flex items-center justify-between border-b-2 border-slate-900 pb-3 gap-3">
                 <div className="shrink-0">
@@ -891,15 +1106,47 @@ export const BKCounselingSection: React.FC<BKCounselingSectionProps> = ({
                 <Heart className="w-5 h-5 text-teal-600" />
                 {editingNote ? 'Edit Catatan Bimbingan BK' : 'Tambah Catatan Bimbingan BK'}
               </h3>
-              <button onClick={() => setShowNoteModal(false)} className="text-slate-400 hover:text-slate-600">
+              <button onClick={() => setShowNoteModal(false)} className="text-slate-400 hover:text-slate-600 cursor-pointer">
                 <X className="w-5 h-5" />
               </button>
             </div>
 
-            {selectedStudentForAction && (
-              <div className="p-3 bg-teal-50 border border-teal-200 rounded-xl text-xs space-y-1">
-                <p className="font-extrabold text-teal-900">{selectedStudentForAction.name} ({selectedStudentForAction.className})</p>
+            {/* Student Selector or Badge */}
+            {selectedStudentForAction ? (
+              <div className="p-3 bg-teal-50 border border-teal-200 rounded-xl text-xs space-y-1 relative">
+                <div className="flex justify-between items-center">
+                  <p className="font-extrabold text-teal-900">{selectedStudentForAction.name} ({selectedStudentForAction.className})</p>
+                  {!editingNote && (
+                    <button
+                      type="button"
+                      onClick={() => setSelectedStudentForAction(null)}
+                      className="text-[10px] text-teal-700 underline font-bold cursor-pointer"
+                    >
+                      Ganti Siswa
+                    </button>
+                  )}
+                </div>
                 <p className="text-slate-600">NISN: {selectedStudentForAction.nisn} • Ortu: {selectedStudentForAction.parentName || '-'}</p>
+              </div>
+            ) : (
+              <div>
+                <label className="block font-bold text-slate-700 mb-1 text-xs">Pilih Siswa yang Diberi Bimbingan*</label>
+                <select
+                  required
+                  value={selectedStudentForAction?.id || ''}
+                  onChange={(e) => {
+                    const found = students.find(s => s.id === e.target.value);
+                    setSelectedStudentForAction(found || null);
+                  }}
+                  className="w-full p-2.5 border border-slate-300 rounded-xl font-bold bg-white text-xs"
+                >
+                  <option value="">-- Pilih Siswa ({students.length} Siswa Tersedia) --</option>
+                  {students.map(s => (
+                    <option key={s.id} value={s.id}>
+                      {s.name} ({s.className}) - NISN: {s.nisn}
+                    </option>
+                  ))}
+                </select>
               </div>
             )}
 
@@ -995,7 +1242,7 @@ export const BKCounselingSection: React.FC<BKCounselingSectionProps> = ({
                 <button
                   type="submit"
                   disabled={isSaving}
-                  className="px-4 py-2 bg-teal-700 hover:bg-teal-800 text-white rounded-xl font-bold flex items-center gap-2 cursor-pointer shadow-sm"
+                  className="px-4 py-2 bg-teal-700 hover:bg-teal-800 text-white rounded-xl font-bold flex items-center gap-2 cursor-pointer shadow-sm disabled:opacity-50"
                 >
                   {isSaving ? <RefreshCw className="w-4 h-4 animate-spin" /> : <CheckCircle2 className="w-4 h-4" />}
                   <span>Simpan Catatan BK</span>
@@ -1015,7 +1262,7 @@ export const BKCounselingSection: React.FC<BKCounselingSectionProps> = ({
                 <FileText className="w-5 h-5 text-teal-700" />
                 Histori Bimbingan BK: {historyStudent.name}
               </h3>
-              <button onClick={() => setShowDetailHistoryModal(false)} className="text-slate-400 hover:text-slate-600">
+              <button onClick={() => setShowDetailHistoryModal(false)} className="text-slate-400 hover:text-slate-600 cursor-pointer">
                 <X className="w-5 h-5" />
               </button>
             </div>
@@ -1032,13 +1279,13 @@ export const BKCounselingSection: React.FC<BKCounselingSectionProps> = ({
             </div>
 
             <div className="space-y-3">
-              {bkNotes.filter(n => n.studentId === historyStudent.id || n.nisn === historyStudent.nisn).length === 0 ? (
+              {bkNotes.filter(n => (n.studentId && n.studentId === historyStudent.id) || (n.nisn && n.nisn === historyStudent.nisn)).length === 0 ? (
                 <p className="text-center py-8 text-slate-400 text-xs italic">
                   Belum ada catatan Bimbingan Konseling untuk siswa ini.
                 </p>
               ) : (
                 bkNotes
-                  .filter(n => n.studentId === historyStudent.id || n.nisn === historyStudent.nisn)
+                  .filter(n => (n.studentId && n.studentId === historyStudent.id) || (n.nisn && n.nisn === historyStudent.nisn))
                   .map(note => (
                     <div key={note.id} className="p-3.5 bg-slate-50 border border-slate-200 rounded-xl text-xs space-y-2">
                       <div className="flex justify-between items-center font-bold">

@@ -27,8 +27,11 @@ export default function App() {
 
   // Guard activeTab based on user role when user changes
   useEffect(() => {
-    if (user?.role === 'guru' && activeTab === 'bk') {
+    if (user?.role === 'guru' && (activeTab === 'bk' || activeTab === 'master' || activeTab === 'import' || activeTab === 'settings')) {
       setActiveTab('teacherAdmin');
+    }
+    if (user?.role === 'bk' && (activeTab === 'master' || activeTab === 'import' || activeTab === 'settings')) {
+      setActiveTab('bk');
     }
   }, [user, activeTab]);
 
@@ -174,6 +177,7 @@ export default function App() {
                   bkNotes={bkNotes}
                   onRefreshData={loadAppData}
                   externalActiveTab={activeTab}
+                  onTabChange={(tab) => setActiveTab(tab as any)}
                   onUserUpdate={(updated) => setUser(updated)}
                 />
               )}
