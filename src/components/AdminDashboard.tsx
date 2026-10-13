@@ -782,7 +782,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             nisn: finalNisn,
             name: cleanName,
             gender: parsedGender,
-            className: classVal || (selectedClass !== 'all' ? (classes.find(c => c.id === selectedClass)?.name || '') : ''),
+            className: classVal || (masterClassFilter !== 'all' ? (classes.find(c => c.id === masterClassFilter)?.name || '') : ''),
             birthDate: birthDateVal || undefined,
             parentName: parentNameVal || 'Wali Murid',
             parentPhone: parentPhoneVal || '-',

@@ -41,9 +41,9 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
     if (studentsList && studentsList.length > 0) {
       setInternalStudents(studentsList);
     } else {
-      apiService.getStudents().then((fetched) => {
-        if (Array.isArray(fetched) && fetched.length > 0) {
-          setInternalStudents(fetched);
+      apiService.getMasterData().then((m) => {
+        if (m.students && Array.isArray(m.students)) {
+          setInternalStudents(m.students);
         }
       }).catch(() => {});
     }
@@ -76,7 +76,7 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
   // Derived available classes for filtering
   const availableClasses = Array.from(
     new Set(effectiveStudents.map((s) => (s.className || '').trim()).filter(Boolean))
-  ).sort((a, b) => a.localeCompare(b, 'id', { numeric: true }));
+  ).sort((a: string, b: string) => a.localeCompare(b, 'id', { numeric: true }));
 
   // Filtered students list for manual search
   const filteredStudents = effectiveStudents.filter((student) => {

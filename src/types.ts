@@ -67,7 +67,7 @@ export interface AttendanceRecord {
   recordedBy: string;
   recordedByRole: string;
   checkOutTime?: string; // HH:mm:ss (Waktu Pulang)
-  checkOutStatus?: 'Pulang' | 'Bolos / Pulang Awal' | 'Belum Pulang';
+  checkOutStatus?: 'Pulang' | 'Bolos / Pulang Awal' | 'Belum Pulang' | '-';
   checkOutBy?: string; // Nama Guru Jam Terakhir
 }
 
@@ -141,6 +141,38 @@ export interface BKNote {
   actionTaken: string; // Tindakan / Hasil Kesepakatan
   spLevel?: 'Tanpa SP' | 'SP-1' | 'SP-2' | 'SP-3';
   followUpDate?: string;
+}
+
+export type BKLetterType = 'panggilan_ortu' | 'pernyataan_siswa' | 'pemberitahuan_yayasan';
+
+export interface BKLetterRecord {
+  id: string;
+  type: BKLetterType;
+  letterNumber: string;
+  date: string; // YYYY-MM-DD
+  studentId: string;
+  studentName: string;
+  nisn: string;
+  className: string;
+  parentName?: string;
+  parentPhone?: string;
+  counselorName: string;
+  meetingDate?: string;
+  meetingTime?: string;
+  venue?: string;
+  reason?: string;
+  statementPoints?: string[];
+  spLevel?: 'SP-1' | 'SP-2' | 'SP-3' | 'Perjanjian Khusus' | 'Tanpa SP';
+  sanctionCommitment?: string;
+  foundationNotificationDetails?: {
+    yayasanName: string;
+    violationsSummary: string;
+    actionsTakenSummary: string;
+    recommendedSanction: string;
+    notesToBoard?: string;
+  };
+  status?: 'Draf' | 'Diterbitkan' | 'Selesai' | 'Menunggu Tanggapan Yayasan';
+  createdAt?: string;
 }
 
 export interface KBMAssignment {

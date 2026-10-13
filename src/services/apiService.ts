@@ -1,4 +1,4 @@
-import { User, Student, Teacher, ClassRoom, AttendanceRecord, AttendanceStatus, UserRole, SchoolSettings, BKNote, KBMJournalEntry } from '../types';
+import { User, Student, Teacher, ClassRoom, AttendanceRecord, AttendanceStatus, UserRole, SchoolSettings, BKNote, BKLetterRecord, BKLetterType, KBMJournalEntry } from '../types';
 import { INITIAL_CLASSES, INITIAL_TEACHERS, INITIAL_STUDENTS, generateInitialAttendance, INITIAL_BK_NOTES, generateInitialKBMJournals } from '../data/mockDatabase';
 import { getStoredSupabaseConfig, isBrowserSupabaseConfigured, pushAllFromBrowser, pullAllFromBrowser, getBrowserSupabaseClient, deleteTeacherFromBrowserSupabase, deleteClassFromBrowserSupabase, deleteStudentFromBrowserSupabase, upsertTeacherToBrowserSupabase, upsertSettingsToBrowserSupabase, upsertStudentToBrowserSupabase, upsertAttendanceToBrowserSupabase, decodeStudentFromSupabaseRow } from './clientSupabase';
 import { syncClassesAndStudentsData } from '../utils/dataSync';
@@ -184,6 +184,86 @@ function getLocalBKNotes(): BKNote[] {
 
 function saveLocalBKNotes(data: BKNote[]) {
   localStorage.setItem('app_bk_notes', JSON.stringify(data));
+}
+
+function getLocalBKLetters(): BKLetterRecord[] {
+  const raw = localStorage.getItem('app_bk_letters');
+  if (!raw) {
+    const initial: BKLetterRecord[] = [
+      {
+        id: 'ltr-1',
+        type: 'panggilan_ortu',
+        letterNumber: '421.3/BK-SMA-RH/042/2026',
+        date: '2026-08-04',
+        studentId: 'std-9',
+        studentName: 'Rizky Al-Fatih',
+        nisn: '0061234509',
+        className: 'X MIPA 2',
+        parentName: 'H. Subhan',
+        parentPhone: '081234567898',
+        counselorName: 'Ibu Rahmawati, S.Psi',
+        meetingDate: '2026-08-07',
+        meetingTime: '09:00 WIB',
+        venue: 'Ruang Bimbingan & Konseling (BK) SMA Islam Ra\'iyatul Husnan',
+        reason: 'Musyawarah dan koordinasi penanganan ketidakhadiran (Alpa) siswa selama 3 hari berturut-turut.',
+        spLevel: 'SP-1',
+        status: 'Diterbitkan',
+        createdAt: '2026-08-04T08:00:00Z'
+      },
+      {
+        id: 'ltr-2',
+        type: 'pernyataan_siswa',
+        letterNumber: '421.3/SP-SISWA/BK-RH/018/2026',
+        date: '2026-08-05',
+        studentId: 'std-5',
+        studentName: 'Bilal Ramadhan',
+        nisn: '0061234505',
+        className: 'X MIPA 1',
+        parentName: 'H. Mubarok',
+        parentPhone: '081234567894',
+        counselorName: 'Ibu Rahmawati, S.Psi',
+        spLevel: 'SP-1',
+        reason: 'Sering terlambat dan tidak masuk tanpa keterangan pada jam pertama pelajaran.',
+        statementPoints: [
+          'Berjanji akan hadir tepat waktu sebelum bel masuk sekolah pukul 07.00 WIB.',
+          'Tidak akan mengulangi tindakan alpa atau membolos selama kegiatan KBM berlangsung.',
+          'Bersedia mematuhi seluruh tata tertib SMA Islam Ra\'iyatul Husnan tanpa terkecuali.',
+          'Apabila melanggar kembali, siap menerima sanksi tegas hingga pemanggilan orang tua dan skorsing.'
+        ],
+        sanctionCommitment: 'Bersedia menerima sanksi tegas sesuai aturan yayasan dan sekolah apabila melanggar isi perjanjian ini.',
+        status: 'Selesai',
+        createdAt: '2026-08-05T09:30:00Z'
+      },
+      {
+        id: 'ltr-3',
+        type: 'pemberitahuan_yayasan',
+        letterNumber: '421.3/BK-YAYASAN/009/2026',
+        date: '2026-08-06',
+        studentId: 'std-9',
+        studentName: 'Rizky Al-Fatih',
+        nisn: '0061234509',
+        className: 'X MIPA 2',
+        counselorName: 'Ibu Rahmawati, S.Psi',
+        spLevel: 'SP-2',
+        foundationNotificationDetails: {
+          yayasanName: 'Yayasan Ra\'iyatul Husnan',
+          violationsSummary: 'Akumulasi ketidakhadiran alpa lebih dari 5 hari serta pengabaian teguran tata tertib santri/sekolah.',
+          actionsTakenSummary: 'Telah dilakukan konseling individual ke-1, pemanggilan orang tua ke-1, dan penandatanganan surat pernyataan.',
+          recommendedSanction: 'Mohon arahan dan persetujuan pengurus Yayasan untuk pembinaan khusus pesantren dan pembatasan izin keluar.',
+          notesToBoard: 'Diteruskan kepada Ketua Yayasan Ra\'iyatul Husnan dan Komite Sekolah untuk menjadi pertimbangan bersama.'
+        },
+        status: 'Menunggu Tanggapan Yayasan',
+        createdAt: '2026-08-06T10:00:00Z'
+      }
+    ];
+    localStorage.setItem('app_bk_letters', JSON.stringify(initial));
+    return initial;
+  }
+  try { return JSON.parse(raw); } catch { return []; }
+}
+
+function saveLocalBKLetters(data: BKLetterRecord[]) {
+  localStorage.setItem('app_bk_letters', JSON.stringify(data));
 }
 
 function getLocalKBMJournals(): KBMJournalEntry[] {
@@ -1177,6 +1257,97 @@ export const apiService = {
     notes = notes.filter(n => n.id !== id);
     saveLocalBKNotes(notes);
     return { success: true, message: 'Catatan BK berhasil dihapus.' };
+  },
+
+  // BK Letters Management
+  async getBKLetters(params?: { type?: string; studentId?: string; search?: string }): Promise<{ success: boolean; letters?: BKLetterRecord[]; error?: string }> {
+    const query = new URLSearchParams();
+    if (params?.type) query.append('type', params.type);
+    if (params?.studentId) query.append('studentId', params.studentId);
+    if (params?.search) query.append('search', params.search);
+
+    const res = await safeFetchJson<{ letters?: BKLetterRecord[] }>(`/api/bk/letters?${query.toString()}`);
+    if (res.ok && res.data?.letters) {
+      return { success: true, letters: res.data.letters };
+    }
+
+    let letters = getLocalBKLetters();
+    if (params?.type && params.type !== 'ALL') {
+      letters = letters.filter(l => l.type === params.type);
+    }
+    if (params?.studentId) {
+      letters = letters.filter(l => l.studentId === params.studentId);
+    }
+    if (params?.search) {
+      const q = params.search.toLowerCase();
+      letters = letters.filter(l =>
+        l.studentName.toLowerCase().includes(q) ||
+        l.letterNumber.toLowerCase().includes(q) ||
+        l.nisn.includes(q) ||
+        (l.reason && l.reason.toLowerCase().includes(q))
+      );
+    }
+    return { success: true, letters };
+  },
+
+  async saveBKLetter(letterData: Partial<BKLetterRecord>): Promise<{ success: boolean; letter?: BKLetterRecord; message?: string; error?: string }> {
+    const res = await safeFetchJson<{ letter?: BKLetterRecord; message?: string }>('/api/bk/letters', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(letterData)
+    });
+    if (res.ok && res.data?.letter) {
+      return { success: true, letter: res.data.letter, message: res.data.message };
+    }
+
+    const letters = getLocalBKLetters();
+    if (letterData.id) {
+      const idx = letters.findIndex(l => l.id === letterData.id);
+      if (idx !== -1) {
+        letters[idx] = { ...letters[idx], ...letterData } as BKLetterRecord;
+        saveLocalBKLetters(letters);
+        return { success: true, letter: letters[idx], message: 'Surat berhasil diperbarui.' };
+      }
+    }
+
+    const newLetter: BKLetterRecord = {
+      id: `ltr-${Date.now()}`,
+      type: letterData.type || 'panggilan_ortu',
+      letterNumber: letterData.letterNumber || `421.3/BK/${Math.floor(100 + Math.random() * 900)}/2026`,
+      date: letterData.date || new Date().toISOString().split('T')[0],
+      studentId: letterData.studentId || '',
+      studentName: letterData.studentName || 'Siswa',
+      nisn: letterData.nisn || '',
+      className: letterData.className || '',
+      parentName: letterData.parentName || 'Orang Tua / Wali',
+      parentPhone: letterData.parentPhone || '',
+      counselorName: letterData.counselorName || 'Ibu Rahmawati, S.Psi',
+      meetingDate: letterData.meetingDate,
+      meetingTime: letterData.meetingTime,
+      venue: letterData.venue,
+      reason: letterData.reason,
+      statementPoints: letterData.statementPoints,
+      spLevel: letterData.spLevel,
+      sanctionCommitment: letterData.sanctionCommitment,
+      foundationNotificationDetails: letterData.foundationNotificationDetails,
+      status: letterData.status || 'Diterbitkan',
+      createdAt: new Date().toISOString()
+    };
+    letters.unshift(newLetter);
+    saveLocalBKLetters(letters);
+    return { success: true, letter: newLetter, message: 'Surat berhasil disimpan ke arsip!' };
+  },
+
+  async deleteBKLetter(id: string): Promise<{ success: boolean; message?: string; error?: string }> {
+    const res = await safeFetchJson<{ message?: string }>(`/api/bk/letters/${id}`, { method: 'DELETE' });
+    if (res.ok && res.data) {
+      return { success: true, message: res.data.message };
+    }
+
+    let letters = getLocalBKLetters();
+    letters = letters.filter(l => l.id !== id);
+    saveLocalBKLetters(letters);
+    return { success: true, message: 'Surat berhasil dihapus dari arsip.' };
   },
 
   // Attendance Scanning & Single Manual Attendance

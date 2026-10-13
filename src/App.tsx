@@ -22,12 +22,12 @@ export default function App() {
 
   // Left Sidebar State & Tab Controls
   const [isSidebarOpen, setIsSidebarOpen] = useState(true);
-  const [activeTab, setActiveTab] = useState<'dashboard' | 'master' | 'discipline' | 'bk' | 'teacherAdmin' | 'scan' | 'reports' | 'import' | 'settings'>('dashboard');
+  const [activeTab, setActiveTab] = useState<'dashboard' | 'master' | 'discipline' | 'bk' | 'letters' | 'teacherAdmin' | 'scan' | 'reports' | 'import' | 'settings'>('dashboard');
   const [masterSubTab, setMasterSubTab] = useState<'students' | 'teachers' | 'classes' | 'guardians' | 'subjects'>('students');
 
   // Guard activeTab based on user role when user changes
   useEffect(() => {
-    if (user?.role === 'guru' && (activeTab === 'bk' || activeTab === 'master' || activeTab === 'import' || activeTab === 'settings')) {
+    if (user?.role === 'guru' && (activeTab === 'bk' || activeTab === 'letters' || activeTab === 'master' || activeTab === 'import' || activeTab === 'settings')) {
       setActiveTab('teacherAdmin');
     }
     if (user?.role === 'bk' && (activeTab === 'master' || activeTab === 'import' || activeTab === 'settings')) {

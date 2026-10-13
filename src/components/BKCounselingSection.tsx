@@ -6,7 +6,7 @@ import { SchoolLogo } from './SchoolLogo';
 import {
   Heart, AlertTriangle, ShieldAlert, CheckCircle2, Search, Filter, Plus,
   FileText, Mail, Calendar, UserCheck, Phone, RefreshCw, Printer, Edit, Trash2,
-  X, ChevronRight, Award, MessageSquare, Clock, UserX, School, Download, ExternalLink
+  X, ChevronRight, Award, MessageSquare, Clock, UserX, School, Download, ExternalLink, ScrollText
 } from 'lucide-react';
 
 interface BKCounselingSectionProps {
@@ -16,6 +16,7 @@ interface BKCounselingSectionProps {
   attendanceRecords: AttendanceRecord[];
   bkNotes: BKNote[];
   onRefreshData: () => void;
+  onNavigateToLetters?: (student?: Student, letterType?: 'panggilan_ortu' | 'pernyataan_siswa' | 'pemberitahuan_yayasan') => void;
 }
 
 export const BKCounselingSection: React.FC<BKCounselingSectionProps> = ({
@@ -24,7 +25,8 @@ export const BKCounselingSection: React.FC<BKCounselingSectionProps> = ({
   classes,
   attendanceRecords,
   bkNotes,
-  onRefreshData
+  onRefreshData,
+  onNavigateToLetters
 }) => {
   const [activeSubTab, setActiveSubTab] = useState<'monitoring' | 'history' | 'letter'>('monitoring');
 
@@ -278,15 +280,19 @@ export const BKCounselingSection: React.FC<BKCounselingSectionProps> = ({
 
   // Handle open Call Letter generator for student
   const handleOpenLetterModal = (student: Student) => {
+    if (onNavigateToLetters) {
+      onNavigateToLetters(student, 'panggilan_ortu');
+      return;
+    }
     setLetterData({
       studentId: student.id,
       studentName: student.name,
       nisn: student.nisn,
       className: student.className,
       parentName: student.parentName || 'Bapak/Ibu Orang Tua / Wali',
-      letterNumber: `421.3/BK/${Math.floor(100 + Math.random() * 900)}/2026`,
+      letterNumber: `421.3/BK-SMA-RH/${Math.floor(100 + Math.random() * 900)}/2026`,
       meetingDate: new Date(Date.now() + 2 * 24 * 60 * 60 * 1000).toISOString().split('T')[0],
-      meetingTime: '09:00',
+      meetingTime: '09:00 WIB',
       venue: 'Ruang Bimbingan Konseling (BK) SMA Islam Ra\'iyatul Husnan',
       counselorName: user?.name || 'Ibu Rahmawati, S.Psi',
       reason: 'Koordinasi dan tindak lanjut penanganan kedisiplinan serta presensi ketidakhadiran siswa di sekolah.'
@@ -520,7 +526,13 @@ export const BKCounselingSection: React.FC<BKCounselingSectionProps> = ({
         </button>
 
         <button
-          onClick={() => setActiveSubTab('letter')}
+          onClick={() => {
+            if (onNavigateToLetters) {
+              onNavigateToLetters();
+            } else {
+              setActiveSubTab('letter');
+            }
+          }}
           className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold transition-all cursor-pointer ${
             activeSubTab === 'letter'
               ? 'bg-teal-700 text-white shadow-sm font-extrabold'
@@ -528,8 +540,19 @@ export const BKCounselingSection: React.FC<BKCounselingSectionProps> = ({
           }`}
         >
           <Mail className="w-4 h-4" />
-          <span>Cetak Surat Pemanggilan Wali Murid</span>
+          <span>Surat Pemanggilan Ortu</span>
         </button>
+
+        {onNavigateToLetters && (
+          <button
+            onClick={() => onNavigateToLetters()}
+            className="flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-black transition-all cursor-pointer bg-amber-400 hover:bg-amber-300 text-slate-950 border border-amber-300 ml-auto shadow-2xs"
+            title="Buka Menu Khusus Manajemen Surat BK"
+          >
+            <ScrollText className="w-4 h-4" />
+            <span>Manajemen Surat BK Lengkap (3 Format) &rarr;</span>
+          </button>
+        )}
       </div>
 
       {/* SUBTAB 1: MONITORING SISWA BERISIKO ABSENSI */}
@@ -1070,26 +1093,22 @@ export const BKCounselingSection: React.FC<BKCounselingSectionProps> = ({
                 <p><em>Wassalamu'alaikum Warahmatullahi Wabarakatuh.</em></p>
               </div>
 
-              {/* Tanda Tangan */}
+              {/* Tanda Tangan Resmi (TANPA NIP!) */}
               <div className="pt-6 grid grid-cols-2 text-center text-[11px]">
                 <div>
                   <p>Mengetahui,</p>
                   <p className="font-bold">Kepala {schoolSettings?.namaSekolah || "SMA Islam Ra'iyatul Husnan"}</p>
-                  <div className="h-14"></div>
+                  <div className="h-16"></div>
                   <p className="font-bold underline">{schoolSettings?.namaKepalaSekolah || "SAIFURRAHMAN, SH"}</p>
-                  {schoolSettings?.nipKepalaSekolah && schoolSettings.nipKepalaSekolah.trim() ? (
-                    <p className="text-[10px]">NIP. {schoolSettings.nipKepalaSekolah}</p>
-                  ) : (
-                    <p className="text-[10px]">&nbsp;</p>
-                  )}
+                  <p className="text-[10px] text-slate-500 font-sans">Kepala Sekolah</p>
                 </div>
 
                 <div>
                   <p>Guru / Konselor BK,</p>
                   <p className="font-bold">Guru Bimbingan Konseling</p>
-                  <div className="h-14"></div>
+                  <div className="h-16"></div>
                   <p className="font-bold underline">{letterData.counselorName}</p>
-                  <p className="text-[10px]">NIP. 199105152016022005</p>
+                  <p className="text-[10px] text-slate-500 font-sans">Guru / Konselor BK</p>
                 </div>
               </div>
             </div>

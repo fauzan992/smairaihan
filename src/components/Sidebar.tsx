@@ -4,15 +4,15 @@ import { SchoolLogo } from './SchoolLogo';
 import {
   School, QrCode, FileSpreadsheet, Upload, Users, GraduationCap,
   ChevronDown, ChevronRight, PanelLeftClose, PanelLeftOpen, X, Shield,
-  Sparkles, CheckCircle2, UserCheck, LayoutDashboard, Heart, Settings, Clock, Database, Award, HeartHandshake, Building2, BookOpen
+  Sparkles, CheckCircle2, UserCheck, LayoutDashboard, Heart, Settings, Clock, Database, Award, HeartHandshake, Building2, BookOpen, Mail
 } from 'lucide-react';
 
 interface SidebarProps {
   isOpen: boolean;
   onToggle: () => void;
   user: User | null;
-  activeTab: 'dashboard' | 'master' | 'discipline' | 'bk' | 'teacherAdmin' | 'scan' | 'reports' | 'import' | 'settings';
-  onSelectTab: (tab: 'dashboard' | 'master' | 'discipline' | 'bk' | 'teacherAdmin' | 'scan' | 'reports' | 'import' | 'settings', subTab?: 'students' | 'teachers' | 'classes' | 'guardians' | 'subjects') => void;
+  activeTab: 'dashboard' | 'master' | 'discipline' | 'bk' | 'letters' | 'teacherAdmin' | 'scan' | 'reports' | 'import' | 'settings';
+  onSelectTab: (tab: 'dashboard' | 'master' | 'discipline' | 'bk' | 'letters' | 'teacherAdmin' | 'scan' | 'reports' | 'import' | 'settings', subTab?: 'students' | 'teachers' | 'classes' | 'guardians' | 'subjects') => void;
   masterSubTab?: 'students' | 'teachers' | 'classes' | 'guardians' | 'subjects';
 }
 
@@ -29,7 +29,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   if (!user) return null;
 
   const handleNavClick = (
-    tab: 'dashboard' | 'master' | 'discipline' | 'bk' | 'teacherAdmin' | 'scan' | 'reports' | 'import' | 'settings',
+    tab: 'dashboard' | 'master' | 'discipline' | 'bk' | 'letters' | 'teacherAdmin' | 'scan' | 'reports' | 'import' | 'settings',
     subTab?: 'students' | 'teachers' | 'classes' | 'guardians' | 'subjects'
   ) => {
     onSelectTab(tab, subTab);
@@ -222,6 +222,29 @@ export const Sidebar: React.FC<SidebarProps> = ({
               {isOpen && (
                 <span className="text-[9px] bg-teal-500/30 text-teal-200 border border-teal-400/30 px-2 py-0.5 rounded-full font-extrabold uppercase">
                   BK
+                </span>
+              )}
+            </button>
+          )}
+
+          {/* 1.8.5. MANAJEMEN SURAT LAYANAN BK (KHUSUS GURU BK & ADMIN) */}
+          {(user.role === 'bk' || user.role === 'admin') && (
+            <button
+              onClick={() => handleNavClick('letters')}
+              className={`w-full flex items-center justify-between p-3 rounded-2xl text-xs font-bold transition-all cursor-pointer ${
+                activeTab === 'letters'
+                  ? 'bg-emerald-800/90 text-white shadow-md border-l-4 border-amber-400'
+                  : 'text-emerald-200/90 hover:bg-emerald-900/60 hover:text-white'
+              }`}
+              title="Manajemen Surat Layanan BK (Panggilan Ortu, Pernyataan Siswa, Pemberitahuan Yayasan)"
+            >
+              <div className="flex items-center gap-3 min-w-0">
+                <Mail className="w-5 h-5 text-amber-300 shrink-0" />
+                {isOpen && <span className="truncate">Manajemen Surat BK</span>}
+              </div>
+              {isOpen && (
+                <span className="text-[9px] bg-amber-400/20 text-amber-300 border border-amber-400/30 px-2 py-0.5 rounded-full font-extrabold uppercase">
+                  SURAT
                 </span>
               )}
             </button>

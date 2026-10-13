@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useMemo } from 'react';
-import { User, Student, ClassRoom, AttendanceRecord, BKNote, Teacher } from '../types';
+import { User, Student, ClassRoom, AttendanceRecord, BKNote, Teacher, BKLetterType } from '../types';
 import { BKCounselingSection } from './BKCounselingSection';
+import { BKLetterManagementSection } from './BKLetterManagementSection';
 import { TeacherClassAdminSection } from './TeacherClassAdminSection';
 import { TeacherProfileModal } from './TeacherProfileModal';
 import { DisciplineAnalysis } from './DisciplineAnalysis';
@@ -13,7 +14,7 @@ import { getTodayWibDate, isTodayRecord } from '../utils/studentAuthHelper';
 import {
   HeartHandshake, BookOpen, Key, Award, LayoutDashboard,
   QrCode, FileSpreadsheet, Barcode, Calendar, Download, RefreshCw,
-  CheckCircle2, AlertTriangle, Users, Search, Clock, School
+  CheckCircle2, AlertTriangle, Users, Search, Clock, School, Mail, ScrollText
 } from 'lucide-react';
 
 interface BKDashboardProps {
@@ -25,7 +26,7 @@ interface BKDashboardProps {
   bkNotes: BKNote[];
   onRefreshData: () => void;
   externalActiveTab?: string;
-  onTabChange?: (tab: 'dashboard' | 'discipline' | 'bk' | 'teacherAdmin' | 'scan' | 'reports') => void;
+  onTabChange?: (tab: 'dashboard' | 'discipline' | 'bk' | 'letters' | 'teacherAdmin' | 'scan' | 'reports') => void;
   onUserUpdate?: (updatedUser: User) => void;
 }
 
@@ -42,18 +43,22 @@ export const BKDashboard: React.FC<BKDashboardProps> = ({
   onUserUpdate
 }) => {
   // Available tabs for BK Role
-  type BKTabType = 'bk' | 'discipline' | 'dashboard' | 'teacherAdmin' | 'scan' | 'reports';
+  type BKTabType = 'bk' | 'letters' | 'discipline' | 'dashboard' | 'teacherAdmin' | 'scan' | 'reports';
 
   const [activeTab, setActiveTab] = useState<BKTabType>(() => {
-    if (externalActiveTab && ['bk', 'discipline', 'dashboard', 'teacherAdmin', 'scan', 'reports'].includes(externalActiveTab)) {
+    if (externalActiveTab && ['bk', 'letters', 'discipline', 'dashboard', 'teacherAdmin', 'scan', 'reports'].includes(externalActiveTab)) {
       return externalActiveTab as BKTabType;
     }
     return 'bk';
   });
 
+  // Target student and type when navigating from counseling to letters
+  const [letterTargetStudent, setLetterTargetStudent] = useState<Student | null>(null);
+  const [letterTargetType, setLetterTargetType] = useState<BKLetterType | undefined>(undefined);
+
   // Keep activeTab in sync with externalActiveTab changes (e.g. from Left Sidebar)
   useEffect(() => {
-    if (externalActiveTab && ['bk', 'discipline', 'dashboard', 'teacherAdmin', 'scan', 'reports'].includes(externalActiveTab)) {
+    if (externalActiveTab && ['bk', 'letters', 'discipline', 'dashboard', 'teacherAdmin', 'scan', 'reports'].includes(externalActiveTab)) {
       setActiveTab(externalActiveTab as BKTabType);
     }
   }, [externalActiveTab]);
@@ -140,7 +145,7 @@ export const BKDashboard: React.FC<BKDashboardProps> = ({
 
             <h2 className="text-2xl font-black mt-2 tracking-tight">{user.name}</h2>
             <p className="text-xs text-teal-200/90 mt-1 font-medium">
-              NIP: <span className="font-mono font-bold text-amber-300">{user.nip || '199105152016022005'}</span> • Jabatan: <strong className="text-slate-950 bg-teal-300 font-black px-2.5 py-0.5 rounded-lg text-xs">Guru Bimbingan Konseling (BK)</strong> • Sekolah: <strong className="text-white">SMA Islam Ra'iyatul Husnan</strong>
+              Lembaga: <strong className="text-amber-300">SMA Islam Ra'iyatul Husnan</strong> • Status: <span className="bg-teal-950 px-2 py-0.5 rounded border border-teal-700/80 font-bold text-teal-300">Sekolah Swasta / Yayasan</span> • Jabatan: <strong className="text-slate-950 bg-teal-300 font-black px-2.5 py-0.5 rounded-lg text-xs">Guru Bimbingan Konseling (BK)</strong>
             </p>
           </div>
 
@@ -165,6 +170,20 @@ export const BKDashboard: React.FC<BKDashboardProps> = ({
             }`}
           >
             <HeartHandshake className="w-4 h-4" /> Layanan Bimbingan Konseling (BK)
+          </button>
+
+          <button
+            onClick={() => handleTabSelect('letters')}
+            className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold transition-all cursor-pointer shrink-0 ${
+              activeTab === 'letters'
+                ? 'bg-amber-400 text-slate-950 font-black shadow-md'
+                : 'bg-teal-950/60 text-teal-200 hover:text-white hover:bg-teal-900/80'
+            }`}
+          >
+            <ScrollText className="w-4 h-4" /> Manajemen Surat BK
+            <span className="text-[9px] bg-teal-900/90 text-amber-300 px-2 py-0.5 rounded-full font-black border border-amber-400/40">
+              3 Format
+            </span>
           </button>
 
           <button
@@ -233,6 +252,25 @@ export const BKDashboard: React.FC<BKDashboardProps> = ({
           attendanceRecords={attendanceRecords}
           bkNotes={bkNotes}
           onRefreshData={onRefreshData}
+          onNavigateToLetters={(st, type) => {
+            setLetterTargetStudent(st || null);
+            setLetterTargetType(type);
+            handleTabSelect('letters');
+          }}
+        />
+      )}
+
+      {/* TAB 1.5: MANAJEMEN PERSURATAN LAYANAN BK */}
+      {activeTab === 'letters' && (
+        <BKLetterManagementSection
+          user={user}
+          students={students}
+          classes={classes}
+          attendanceRecords={attendanceRecords}
+          bkNotes={bkNotes}
+          onRefreshData={onRefreshData}
+          initialStudent={letterTargetStudent}
+          initialLetterType={letterTargetType}
         />
       )}
 
