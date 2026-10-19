@@ -1,5 +1,5 @@
-import { User, Student, Teacher, ClassRoom, AttendanceRecord, AttendanceStatus, UserRole, SchoolSettings, BKNote, BKLetterRecord, BKLetterType, KBMJournalEntry } from '../types';
-import { INITIAL_CLASSES, INITIAL_TEACHERS, INITIAL_STUDENTS, generateInitialAttendance, INITIAL_BK_NOTES, generateInitialKBMJournals } from '../data/mockDatabase';
+import { User, Student, Teacher, ClassRoom, AttendanceRecord, AttendanceStatus, UserRole, SchoolSettings, BKNote, BKLetterRecord, BKLetterType, KBMJournalEntry, WaliKelasReferral, BK40DayMonitoring, BKMonitoringLog, BKMonitoringStatus, ReferralStatus } from '../types';
+import { INITIAL_CLASSES, INITIAL_TEACHERS, INITIAL_STUDENTS, generateInitialAttendance, INITIAL_BK_NOTES, generateInitialKBMJournals, INITIAL_WALI_REFERRALS, INITIAL_BK_40_MONITORING } from '../data/mockDatabase';
 import { getStoredSupabaseConfig, isBrowserSupabaseConfigured, pushAllFromBrowser, pullAllFromBrowser, getBrowserSupabaseClient, deleteTeacherFromBrowserSupabase, deleteClassFromBrowserSupabase, deleteStudentFromBrowserSupabase, upsertTeacherToBrowserSupabase, upsertSettingsToBrowserSupabase, upsertStudentToBrowserSupabase, upsertAttendanceToBrowserSupabase, decodeStudentFromSupabaseRow } from './clientSupabase';
 import { syncClassesAndStudentsData } from '../utils/dataSync';
 import { normalizeDateToYMD, isStudentNameMatch, isStudentBirthDateMatch, getTodayWibDate, isTodayRecord } from '../utils/studentAuthHelper';
@@ -264,6 +264,32 @@ function getLocalBKLetters(): BKLetterRecord[] {
 
 function saveLocalBKLetters(data: BKLetterRecord[]) {
   localStorage.setItem('app_bk_letters', JSON.stringify(data));
+}
+
+function getLocalWaliReferrals(): WaliKelasReferral[] {
+  const raw = localStorage.getItem('app_wali_referrals');
+  if (!raw) {
+    localStorage.setItem('app_wali_referrals', JSON.stringify(INITIAL_WALI_REFERRALS));
+    return [...INITIAL_WALI_REFERRALS];
+  }
+  try { return JSON.parse(raw); } catch { return [...INITIAL_WALI_REFERRALS]; }
+}
+
+function saveLocalWaliReferrals(data: WaliKelasReferral[]) {
+  localStorage.setItem('app_wali_referrals', JSON.stringify(data));
+}
+
+function getLocalBK40DayMonitoring(): BK40DayMonitoring[] {
+  const raw = localStorage.getItem('app_bk_40_monitoring');
+  if (!raw) {
+    localStorage.setItem('app_bk_40_monitoring', JSON.stringify(INITIAL_BK_40_MONITORING));
+    return [...INITIAL_BK_40_MONITORING];
+  }
+  try { return JSON.parse(raw); } catch { return [...INITIAL_BK_40_MONITORING]; }
+}
+
+function saveLocalBK40DayMonitoring(data: BK40DayMonitoring[]) {
+  localStorage.setItem('app_bk_40_monitoring', JSON.stringify(data));
 }
 
 function getLocalKBMJournals(): KBMJournalEntry[] {
@@ -1350,6 +1376,289 @@ export const apiService = {
     return { success: true, message: 'Surat berhasil dihapus dari arsip.' };
   },
 
+  // ==================== WALI KELAS REFERRALS & BK 40-DAY MONITORING ====================
+  async getWaliReferrals(params?: { classId?: string; studentId?: string; status?: string; search?: string }): Promise<{ success: boolean; referrals?: WaliKelasReferral[]; error?: string }> {
+    const query = new URLSearchParams();
+    if (params?.classId) query.append('classId', params.classId);
+    if (params?.studentId) query.append('studentId', params.studentId);
+    if (params?.status) query.append('status', params.status);
+    if (params?.search) query.append('search', params.search);
+
+    const res = await safeFetchJson<{ referrals?: WaliKelasReferral[] }>(`/api/bk/referrals?${query.toString()}`);
+    if (res.ok && res.data?.referrals) {
+      return { success: true, referrals: res.data.referrals };
+    }
+
+    let referrals = getLocalWaliReferrals();
+    if (params?.classId && params.classId !== 'all') {
+      referrals = referrals.filter(r => r.classId === params.classId);
+    }
+    if (params?.studentId) {
+      referrals = referrals.filter(r => r.studentId === params.studentId);
+    }
+    if (params?.status && params.status !== 'all') {
+      referrals = referrals.filter(r => r.status === params.status);
+    }
+    if (params?.search) {
+      const q = params.search.toLowerCase();
+      referrals = referrals.filter(r =>
+        r.studentName.toLowerCase().includes(q) ||
+        r.nisn.includes(q) ||
+        r.className.toLowerCase().includes(q) ||
+        r.waliKelasName.toLowerCase().includes(q) ||
+        r.notes.toLowerCase().includes(q)
+      );
+    }
+    return { success: true, referrals };
+  },
+
+  async sendWaliReferral(referralData: Partial<WaliKelasReferral>): Promise<{ success: boolean; referral?: WaliKelasReferral; message?: string; error?: string }> {
+    const res = await safeFetchJson<{ referral?: WaliKelasReferral; message?: string }>('/api/bk/referrals', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(referralData)
+    });
+    if (res.ok && res.data?.referral) {
+      return { success: true, referral: res.data.referral, message: res.data.message };
+    }
+
+    const referrals = getLocalWaliReferrals();
+    if (referralData.id) {
+      const idx = referrals.findIndex(r => r.id === referralData.id);
+      if (idx !== -1) {
+        referrals[idx] = { ...referrals[idx], ...referralData, updatedAt: new Date().toISOString() } as WaliKelasReferral;
+        saveLocalWaliReferrals(referrals);
+        return { success: true, referral: referrals[idx], message: 'Rujukan berhasil diperbarui!' };
+      }
+    }
+
+    const newReferral: WaliKelasReferral = {
+      id: `ref-${Date.now()}`,
+      studentId: referralData.studentId || '',
+      studentName: referralData.studentName || 'Siswa',
+      nisn: referralData.nisn || '',
+      classId: referralData.classId || '',
+      className: referralData.className || '',
+      waliKelasId: referralData.waliKelasId || '',
+      waliKelasName: referralData.waliKelasName || 'Wali Kelas',
+      date: referralData.date || new Date().toISOString().split('T')[0],
+      issueCategory: referralData.issueCategory || 'Alpa / Bolos Berulang',
+      notes: referralData.notes || '',
+      attendanceSummary: referralData.attendanceSummary || { hadir: 0, izin: 0, sakit: 0, alpa: 0, attendanceRate: 100 },
+      recommendedAction: referralData.recommendedAction || 'Mohon pemantauan 40 hari oleh BK',
+      status: referralData.status || 'Menunggu Tindak Lanjut BK',
+      createdAt: new Date().toISOString()
+    };
+    referrals.unshift(newReferral);
+    saveLocalWaliReferrals(referrals);
+    return { success: true, referral: newReferral, message: 'Rujukan siswa bermasalah berhasil dikirimkan ke Guru BK!' };
+  },
+
+  async deleteWaliReferral(id: string): Promise<{ success: boolean; message?: string; error?: string }> {
+    const res = await safeFetchJson<{ message?: string }>(`/api/bk/referrals/${id}`, { method: 'DELETE' });
+    if (res.ok && res.data) {
+      return { success: true, message: res.data.message };
+    }
+
+    let referrals = getLocalWaliReferrals();
+    referrals = referrals.filter(r => r.id !== id);
+    saveLocalWaliReferrals(referrals);
+    return { success: true, message: 'Rujukan berhasil dihapus.' };
+  },
+
+  async getBK40DayMonitorings(params?: { classId?: string; studentId?: string; status?: string; search?: string }): Promise<{ success: boolean; monitorings?: BK40DayMonitoring[]; error?: string }> {
+    const query = new URLSearchParams();
+    if (params?.classId) query.append('classId', params.classId);
+    if (params?.studentId) query.append('studentId', params.studentId);
+    if (params?.status) query.append('status', params.status);
+    if (params?.search) query.append('search', params.search);
+
+    const res = await safeFetchJson<{ monitorings?: BK40DayMonitoring[] }>(`/api/bk/monitoring-40?${query.toString()}`);
+    if (res.ok && res.data?.monitorings) {
+      return { success: true, monitorings: res.data.monitorings };
+    }
+
+    let list = getLocalBK40DayMonitoring();
+    if (params?.classId && params.classId !== 'all') {
+      list = list.filter(m => m.classId === params.classId);
+    }
+    if (params?.studentId) {
+      list = list.filter(m => m.studentId === params.studentId);
+    }
+    if (params?.status && params.status !== 'all') {
+      list = list.filter(m => m.status === params.status);
+    }
+    if (params?.search) {
+      const q = params.search.toLowerCase();
+      list = list.filter(m =>
+        m.studentName.toLowerCase().includes(q) ||
+        m.nisn.includes(q) ||
+        m.className.toLowerCase().includes(q) ||
+        m.waliKelasName.toLowerCase().includes(q) ||
+        m.counselorName.toLowerCase().includes(q)
+      );
+    }
+    return { success: true, monitorings: list };
+  },
+
+  async startBK40DayMonitoring(data: Partial<BK40DayMonitoring>): Promise<{ success: boolean; monitoring?: BK40DayMonitoring; message?: string; error?: string }> {
+    const res = await safeFetchJson<{ monitoring?: BK40DayMonitoring; message?: string }>('/api/bk/monitoring-40', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(data)
+    });
+    if (res.ok && res.data?.monitoring) {
+      return { success: true, monitoring: res.data.monitoring, message: res.data.message };
+    }
+
+    const list = getLocalBK40DayMonitoring();
+    const startDate = data.startDate || new Date().toISOString().split('T')[0];
+    const sDateObj = new Date(startDate);
+    sDateObj.setDate(sDateObj.getDate() + 40);
+    const endDate = data.endDate || sDateObj.toISOString().split('T')[0];
+
+    const newMonitoring: BK40DayMonitoring = {
+      id: `mon-${Date.now()}`,
+      referralId: data.referralId || '',
+      studentId: data.studentId || '',
+      studentName: data.studentName || 'Siswa',
+      nisn: data.nisn || '',
+      classId: data.classId || '',
+      className: data.className || '',
+      waliKelasId: data.waliKelasId,
+      waliKelasName: data.waliKelasName || 'Wali Kelas',
+      counselorName: data.counselorName || 'Ibu Rahmawati, S.Psi',
+      startDate,
+      endDate,
+      totalDays: 40,
+      targetGoals: data.targetGoals && data.targetGoals.length > 0 ? data.targetGoals : [
+        'Hadir di madrasah sebelum pukul 07:00 WIB setiap hari sekolah',
+        'Nol (0) Alpa selama masa kontrak pemantauan 40 hari',
+        'Wajib lapor presensi pagi ke ruang BK setiap hari Senin & Kamis',
+        'Mengikuti seluruh jam pelajaran KBM hingga waktu pulang 14:00 WIB'
+      ],
+      status: 'Aktif',
+      logs: data.logs && data.logs.length > 0 ? data.logs : [
+        {
+          id: `log-${Date.now()}`,
+          date: startDate,
+          dayNumber: 1,
+          counselorName: data.counselorName || 'Ibu Rahmawati, S.Psi',
+          category: 'Konseling Tatap Muka',
+          note: 'Penerimaan rujukan dari wali kelas dan pembukaan resmi program pemantauan 40 hari.',
+          studentCondition: 'Membaik',
+          verifiedAttendance: 'Hadir'
+        }
+      ],
+      createdAt: new Date().toISOString()
+    };
+    list.unshift(newMonitoring);
+    saveLocalBK40DayMonitoring(list);
+
+    // Update referral status if linked
+    if (data.referralId) {
+      const referrals = getLocalWaliReferrals();
+      const rIdx = referrals.findIndex(r => r.id === data.referralId);
+      if (rIdx !== -1) {
+        referrals[rIdx].status = 'Dalam Monitoring 40 Hari';
+        referrals[rIdx].monitoringId = newMonitoring.id;
+        referrals[rIdx].bkFeedbackNote = `Program monitoring 40 hari telah aktif dimulai per ${startDate} oleh ${newMonitoring.counselorName}.`;
+        saveLocalWaliReferrals(referrals);
+      }
+    }
+
+    return { success: true, monitoring: newMonitoring, message: 'Program pemantauan 40 hari BK berhasil diaktifkan!' };
+  },
+
+  async addBKMonitoringLog(monitoringId: string, logData: Partial<BKMonitoringLog>): Promise<{ success: boolean; log?: BKMonitoringLog; message?: string; error?: string }> {
+    const res = await safeFetchJson<{ log?: BKMonitoringLog; message?: string }>(`/api/bk/monitoring-40/${monitoringId}/logs`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(logData)
+    });
+    if (res.ok && res.data?.log) {
+      return { success: true, log: res.data.log, message: res.data.message };
+    }
+
+    const list = getLocalBK40DayMonitoring();
+    const idx = list.findIndex(m => m.id === monitoringId);
+    if (idx === -1) {
+      return { success: false, error: 'Data program monitoring 40 hari tidak ditemukan.' };
+    }
+
+    const mon = list[idx];
+    const newLog: BKMonitoringLog = {
+      id: `log-${Date.now()}`,
+      date: logData.date || new Date().toISOString().split('T')[0],
+      dayNumber: logData.dayNumber || (mon.logs.length + 1),
+      counselorName: logData.counselorName || mon.counselorName,
+      category: logData.category || 'Evaluasi Perilaku',
+      note: logData.note || '',
+      studentCondition: logData.studentCondition || 'Membaik',
+      verifiedAttendance: logData.verifiedAttendance
+    };
+
+    mon.logs.push(newLog);
+    mon.updatedAt = new Date().toISOString();
+    saveLocalBK40DayMonitoring(list);
+
+    return { success: true, log: newLog, message: 'Catatan jurnal pemantauan berhasil ditambahkan!' };
+  },
+
+  async updateBKMonitoringStatus(monitoringId: string, status: BKMonitoringStatus, finalEvaluation?: string): Promise<{ success: boolean; message?: string; error?: string }> {
+    const res = await safeFetchJson<{ message?: string }>(`/api/bk/monitoring-40/${monitoringId}/status`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ status, finalEvaluation })
+    });
+    if (res.ok && res.data) {
+      return { success: true, message: res.data.message };
+    }
+
+    const list = getLocalBK40DayMonitoring();
+    const idx = list.findIndex(m => m.id === monitoringId);
+    if (idx === -1) {
+      return { success: false, error: 'Data monitoring tidak ditemukan.' };
+    }
+
+    list[idx].status = status;
+    if (finalEvaluation) list[idx].finalEvaluation = finalEvaluation;
+    if (status === 'Berhasil / Lulus' || status === 'Perlu Panggilan Ortu / SP') {
+      list[idx].completedAt = new Date().toISOString();
+    }
+    list[idx].updatedAt = new Date().toISOString();
+    saveLocalBK40DayMonitoring(list);
+
+    // Sync referral status
+    if (list[idx].referralId) {
+      const referrals = getLocalWaliReferrals();
+      const rIdx = referrals.findIndex(r => r.id === list[idx].referralId);
+      if (rIdx !== -1) {
+        if (status === 'Berhasil / Lulus') {
+          referrals[rIdx].status = 'Selesai / Tuntas';
+          referrals[rIdx].bkFeedbackNote = `Siswa telah sukses menyelesaikan program pemantauan 40 hari dengan predikat disiplin membaik. Evaluasi: ${finalEvaluation || 'Baik'}`;
+        } else if (status === 'Perlu Panggilan Ortu / SP') {
+          referrals[rIdx].bkFeedbackNote = `Terjadi pelanggaran selama masa pemantauan 40 hari. BK menerbitkan panggilan ortu / surat peringatan. Catatan: ${finalEvaluation || 'Perlu pembinaan lanjutan'}`;
+        }
+        saveLocalWaliReferrals(referrals);
+      }
+    }
+
+    return { success: true, message: 'Status monitoring berhasil diperbarui!' };
+  },
+
+  async deleteBK40DayMonitoring(id: string): Promise<{ success: boolean; message?: string; error?: string }> {
+    const res = await safeFetchJson<{ message?: string }>(`/api/bk/monitoring-40/${id}`, { method: 'DELETE' });
+    if (res.ok && res.data) {
+      return { success: true, message: res.data.message };
+    }
+
+    let list = getLocalBK40DayMonitoring();
+    list = list.filter(m => m.id !== id);
+    saveLocalBK40DayMonitoring(list);
+    return { success: true, message: 'Program monitoring berhasil dihapus.' };
+  },
+
   // Attendance Scanning & Single Manual Attendance
   async scanBarcode(
     nisn: string,
@@ -1844,6 +2153,9 @@ export const apiService = {
     localStorage.removeItem('app_master_students');
     localStorage.removeItem('app_attendance_records');
     localStorage.removeItem('app_bk_notes');
+    localStorage.removeItem('app_bk_letters');
+    localStorage.removeItem('app_wali_referrals');
+    localStorage.removeItem('app_bk_40_monitoring');
     return { success: true, message: 'Data lokal berhasil direset ke kondisi awal.' };
   },
 

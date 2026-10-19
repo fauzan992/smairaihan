@@ -1,4 +1,4 @@
-import { Student, Teacher, ClassRoom, AttendanceRecord, AttendanceStatus, BKNote, KBMJournalEntry } from '../types';
+import { Student, Teacher, ClassRoom, AttendanceRecord, AttendanceStatus, BKNote, KBMJournalEntry, WaliKelasReferral, BK40DayMonitoring } from '../types';
 
 export const INITIAL_CLASSES: ClassRoom[] = [
   { id: 'cls-1', name: 'X MIPA 1', gradeLevel: 'X', teacherId: 'tch-1', teacherName: 'Ust. Ahmad Fausan, S.Pd', studentCount: 5 },
@@ -49,6 +49,129 @@ export const INITIAL_BK_NOTES: BKNote[] = [
     actionTaken: 'Menerbitkan Surat Pemanggilan Orang Tua ke sekolah pada hari Jumat jam 09:00 WIB.',
     spLevel: 'SP-1',
     followUpDate: '2026-08-07'
+  }
+];
+
+export const INITIAL_WALI_REFERRALS: WaliKelasReferral[] = [
+  {
+    id: 'ref-1',
+    studentId: 'std-5',
+    studentName: 'Bilal Ramadhan',
+    nisn: '0061234505',
+    classId: 'cls-1',
+    className: 'X MIPA 1',
+    waliKelasId: 'tch-1',
+    waliKelasName: 'Ust. Ahmad Fausan, S.Pd',
+    date: '2026-08-01',
+    issueCategory: 'Alpa / Bolos Berulang',
+    notes: 'Siswa telah memiliki 3 kali alpa tanpa konfirmasi orang tua. Sudah ditegur langsung oleh wali kelas namun belum ada perbaikan signifikan. Mohon pendampingan intensif dari tim BK.',
+    attendanceSummary: {
+      hadir: 18,
+      izin: 1,
+      sakit: 1,
+      alpa: 3,
+      attendanceRate: 78.3,
+      recentAlpaDates: ['2026-07-25', '2026-07-28', '2026-07-30']
+    },
+    recommendedAction: 'Mohon program pemantauan 40 hari & konseling individual berkala',
+    status: 'Dalam Monitoring 40 Hari',
+    monitoringId: 'mon-1',
+    bkFeedbackNote: 'Rujukan diterima oleh Ibu Rahmawati, S.Psi. Siswa dimasukkan ke dalam program pemantauan disiplin presensi 40 hari.',
+    createdAt: '2026-08-01T08:30:00.000Z',
+    updatedAt: '2026-08-02T10:00:00.000Z'
+  },
+  {
+    id: 'ref-2',
+    studentId: 'std-9',
+    studentName: 'Rizky Al-Fatih',
+    nisn: '0061234509',
+    classId: 'cls-2',
+    className: 'X MIPA 2',
+    waliKelasId: 'tch-4',
+    waliKelasName: 'Ustadzah Nurul Hidayah, S.Si',
+    date: '2026-08-04',
+    issueCategory: 'Kehadiran Kritis (<85%)',
+    notes: 'Siswa sering datang terlambat melebihi jam 07:15 dan akumulasi alpa sudah mencapai batas peringatan. Wali kelas sudah menghubungi orang tua.',
+    attendanceSummary: {
+      hadir: 16,
+      izin: 2,
+      sakit: 2,
+      alpa: 4,
+      attendanceRate: 66.7,
+      recentAlpaDates: ['2026-07-29', '2026-08-01', '2026-08-03', '2026-08-04']
+    },
+    recommendedAction: 'Pemanggilan orang tua ke sekolah dan tindak lanjut BK',
+    status: 'Menunggu Tindak Lanjut BK',
+    createdAt: '2026-08-04T07:45:00.000Z'
+  }
+];
+
+export const INITIAL_BK_40_MONITORING: BK40DayMonitoring[] = [
+  {
+    id: 'mon-1',
+    referralId: 'ref-1',
+    studentId: 'std-5',
+    studentName: 'Bilal Ramadhan',
+    nisn: '0061234505',
+    classId: 'cls-1',
+    className: 'X MIPA 1',
+    waliKelasId: 'tch-1',
+    waliKelasName: 'Ust. Ahmad Fausan, S.Pd',
+    counselorName: 'Ibu Rahmawati, S.Psi',
+    startDate: '2026-08-02',
+    endDate: '2026-09-11',
+    totalDays: 40,
+    targetGoals: [
+      'Hadir di madrasah sebelum pukul 07:00 WIB setiap hari sekolah',
+      'Nol (0) Alpa selama masa kontrak pemantauan 40 hari',
+      'Wajib lapor presensi pagi ke ruang BK setiap hari Senin & Kamis',
+      'Mengikuti seluruh jam pelajaran KBM hingga waktu pulang 14:00 WIB'
+    ],
+    status: 'Aktif',
+    logs: [
+      {
+        id: 'log-1',
+        date: '2026-08-02',
+        dayNumber: 1,
+        counselorName: 'Ibu Rahmawati, S.Psi',
+        category: 'Konseling Tatap Muka',
+        note: 'Penetapan kontrak pemantauan 40 hari. Siswa menyepakati target kedisiplinan dan menandatangani pakta integritas.',
+        studentCondition: 'Membaik',
+        verifiedAttendance: 'Hadir'
+      },
+      {
+        id: 'log-2',
+        date: '2026-08-03',
+        dayNumber: 2,
+        counselorName: 'Ibu Rahmawati, S.Psi',
+        category: 'Absensi / Presensi',
+        note: 'Siswa hadir tepat waktu pukul 06:52 WIB dan melapor ke ruang BK dengan rapi.',
+        studentCondition: 'Sangat Baik',
+        verifiedAttendance: 'Hadir'
+      },
+      {
+        id: 'log-3',
+        date: '2026-08-07',
+        dayNumber: 6,
+        counselorName: 'Ibu Rahmawati, S.Psi',
+        category: 'Pemantauan Kelas',
+        note: 'Wali kelas Ust. Ahmad mengkonfirmasi siswa aktif mengikuti pelajaran Matematika tanpa izin keluar.',
+        studentCondition: 'Sangat Baik',
+        verifiedAttendance: 'Hadir'
+      },
+      {
+        id: 'log-4',
+        date: '2026-08-11',
+        dayNumber: 10,
+        counselorName: 'Ibu Rahmawati, S.Psi',
+        category: 'Evaluasi Perilaku',
+        note: 'Evaluasi 10 hari pertama: Sangat positif. Belum ada catatan alpa maupun terlambat. Sikap kooperatif.',
+        studentCondition: 'Sangat Baik',
+        verifiedAttendance: 'Hadir'
+      }
+    ],
+    createdAt: '2026-08-02T09:00:00.000Z',
+    updatedAt: '2026-08-11T11:00:00.000Z'
   }
 ];
 

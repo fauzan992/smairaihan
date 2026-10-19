@@ -220,3 +220,87 @@ export interface KBMJournalEntry {
   };
   createdAt?: string;
 }
+
+// ==================== WALI KELAS MONITORING & BK 40-DAY REFERRAL ====================
+
+export type ReferralIssueCategory =
+  | 'Alpa / Bolos Berulang'
+  | 'Kehadiran Kritis (<85%)'
+  | 'Terlambat Kronis'
+  | 'Sering Sakit / Izin Tanpa Keterangan Valid'
+  | 'Kendala Disiplin KBM & Sikap'
+  | 'Lainnya';
+
+export type ReferralStatus =
+  | 'Menunggu Tindak Lanjut BK'
+  | 'Dalam Monitoring 40 Hari'
+  | 'Selesai / Tuntas'
+  | 'Dibatalkan';
+
+export interface WaliKelasReferral {
+  id: string;
+  studentId: string;
+  studentName: string;
+  nisn: string;
+  classId: string;
+  className: string;
+  waliKelasId: string;
+  waliKelasName: string;
+  date: string; // YYYY-MM-DD (Tanggal Dikirim)
+  issueCategory: ReferralIssueCategory;
+  notes: string; // Catatan latar belakang & penanganan awal oleh Wali Kelas
+  attendanceSummary: {
+    hadir: number;
+    izin: number;
+    sakit: number;
+    alpa: number;
+    attendanceRate: number; // Persentase kehadiran (%)
+    recentAlpaDates?: string[];
+  };
+  recommendedAction?: string; // e.g. "Mohon program pemantauan 40 hari & konseling", "Pemanggilan orang tua"
+  status: ReferralStatus;
+  monitoringId?: string; // Hubungan ke program 40 hari jika sudah aktif
+  bkFeedbackNote?: string; // Catatan balasan dari Guru BK untuk Wali Kelas
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface BKMonitoringLog {
+  id: string;
+  date: string; // YYYY-MM-DD
+  dayNumber: number; // Hari ke-X (1-40)
+  counselorName: string;
+  category: 'Absensi / Presensi' | 'Konseling Tatap Muka' | 'Pemantauan Kelas' | 'Komunikasi Ortu' | 'Evaluasi Perilaku';
+  note: string; // Catatan perkembangan hari ini
+  studentCondition: 'Sangat Baik' | 'Membaik' | 'Perlu Perhatian' | 'Melanggar';
+  verifiedAttendance?: AttendanceStatus;
+}
+
+export type BKMonitoringStatus =
+  | 'Aktif'
+  | 'Berhasil / Lulus'
+  | 'Perlu Panggilan Ortu / SP'
+  | 'Ditunda';
+
+export interface BK40DayMonitoring {
+  id: string;
+  referralId: string; // ID rujukan dari wali kelas
+  studentId: string;
+  studentName: string;
+  nisn: string;
+  classId: string;
+  className: string;
+  waliKelasId?: string;
+  waliKelasName: string;
+  counselorName: string; // Nama guru BK pengampu
+  startDate: string; // YYYY-MM-DD
+  endDate: string; // YYYY-MM-DD (40 hari kalender)
+  totalDays: number; // 40
+  targetGoals: string[]; // e.g. ["Hadir tepat waktu sebelum 07:00", "0 Alpa selama 40 hari", "Aktif dalam KBM"]
+  status: BKMonitoringStatus;
+  logs: BKMonitoringLog[];
+  finalEvaluation?: string;
+  completedAt?: string;
+  createdAt?: string;
+  updatedAt?: string;
+}

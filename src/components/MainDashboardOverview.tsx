@@ -1,11 +1,14 @@
 import React, { useMemo, useState, useEffect } from 'react';
-import { User, Student, ClassRoom, AttendanceRecord, Teacher } from '../types';
+import * as XLSX from 'xlsx';
+import { User, Student, ClassRoom, AttendanceRecord, Teacher, AttendanceStatus } from '../types';
+import { apiService } from '../services/apiService';
 import { getTodayWibDate, isTodayRecord, normalizeDateToYMD } from '../utils/studentAuthHelper';
 import {
   Users, UserCheck, Clock, Calendar, AlertTriangle, CheckCircle2,
   XCircle, TrendingUp, BarChart3, Activity, ArrowUpRight, ArrowRight,
   Shield, School, FileSpreadsheet, Barcode, Sparkles, AlertCircle, Heart, Building2,
-  RefreshCw, Search, Filter, ChevronRight, Check
+  RefreshCw, Search, Filter, ChevronRight, Check, UserX, Phone, MessageCircle,
+  Download, ExternalLink, Send, CheckCheck
 } from 'lucide-react';
 import {
   AreaChart, Area, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer,
@@ -218,6 +221,133 @@ export const MainDashboardOverview: React.FC<MainDashboardOverviewProps> = ({
       return b.time.localeCompare(a.time);
     });
   }, [currentRecords, feedSearch, feedClassFilter, feedStatusFilter, classes]);
+
+  // Tab between Sudah Absen (recorded) and Belum Absen (unrecorded)
+  const [rosterTab, setRosterTab] = useState<'recorded' | 'unrecorded'>('recorded');
+  const [unrecordedSearch, setUnrecordedSearch] = useState('');
+  const [unrecordedClassFilter, setUnrecordedClassFilter] = useState('all');
+  const [isRecordingStudentId, setIsRecordingStudentId] = useState<string | null>(null);
+  const [quickSuccessStudent, setQuickSuccessStudent] = useState<string | null>(null);
+
+  // Set of student identifiers who HAVE attendance records on selectedDate
+  const recordedStudentIdentifiers = useMemo(() => {
+    const idSet = new Set<string>();
+    const nisnSet = new Set<string>();
+    const nameSet = new Set<string>();
+    currentRecords.forEach(r => {
+      if (r.studentId) idSet.add(r.studentId.trim());
+      if (r.nisn) nisnSet.add(r.nisn.trim());
+      if (r.studentName) nameSet.add(r.studentName.trim().toLowerCase());
+    });
+    return { idSet, nisnSet, nameSet };
+  }, [currentRecords]);
+
+  // Master students who have NOT recorded attendance on selectedDate
+  const unrecordedStudents = useMemo(() => {
+    return students.filter(s => {
+      const sId = (s.id || '').trim();
+      const sNisn = (s.nisn || '').trim();
+      const sName = (s.name || '').trim().toLowerCase();
+      const isRecorded =
+        (sId && recordedStudentIdentifiers.idSet.has(sId)) ||
+        (sNisn && recordedStudentIdentifiers.nisnSet.has(sNisn)) ||
+        (sName && recordedStudentIdentifiers.nameSet.has(sName));
+      return !isRecorded;
+    });
+  }, [students, recordedStudentIdentifiers]);
+
+  // Filtered unrecorded students
+  const filteredUnrecordedStudents = useMemo(() => {
+    return unrecordedStudents.filter(s => {
+      const q = unrecordedSearch.trim().toLowerCase();
+      const matchSearch = !q ||
+        s.name.toLowerCase().includes(q) ||
+        s.nisn.includes(q) ||
+        (s.parentName && s.parentName.toLowerCase().includes(q));
+
+      const selectedClassObj = classes.find(c => c.id === unrecordedClassFilter);
+      const matchClass = unrecordedClassFilter === 'all' ||
+        s.classId === unrecordedClassFilter ||
+        (selectedClassObj && s.className && s.className.trim().toLowerCase() === selectedClassObj.name.trim().toLowerCase());
+
+      return matchSearch && matchClass;
+    }).sort((a, b) => (a.className || '').localeCompare(b.className || '') || a.name.localeCompare(b.name));
+  }, [unrecordedStudents, unrecordedSearch, unrecordedClassFilter, classes]);
+
+  // Unrecorded students count per class
+  const unrecordedCountByClass = useMemo(() => {
+    const map = new Map<string, number>();
+    unrecordedStudents.forEach(s => {
+      const key = s.className || 'Tanpa Kelas';
+      map.set(key, (map.get(key) || 0) + 1);
+    });
+    return map;
+  }, [unrecordedStudents]);
+
+  // Quick manual attendance recording directly from dashboard
+  const handleQuickRecordAttendance = async (student: Student, status: AttendanceStatus) => {
+    setIsRecordingStudentId(student.id);
+    try {
+      const res = await apiService.scanBarcode(
+        student.nisn,
+        status,
+        `Presensi dicatat dari Dashboard Utama (${user.name || 'Admin'})`,
+        user.name || 'Guru Piket',
+        user.role || 'guru',
+        { isManual: true, student }
+      );
+      if (res.success) {
+        setQuickSuccessStudent(student.name);
+        setTimeout(() => setQuickSuccessStudent(null), 3000);
+        if (onRefreshData) onRefreshData();
+      } else {
+        alert(res.error || 'Gagal mencatat presensi');
+      }
+    } catch (err: any) {
+      alert(err?.message || 'Terjadi kesalahan');
+    } finally {
+      setIsRecordingStudentId(null);
+    }
+  };
+
+  // Export Unrecorded to Excel
+  const handleExportUnrecordedExcel = () => {
+    if (unrecordedStudents.length === 0) {
+      alert('Tidak ada siswa yang belum absen pada tanggal ini.');
+      return;
+    }
+    const exportData = unrecordedStudents.map((s, idx) => ({
+      'No': idx + 1,
+      'Nama Siswa': s.name,
+      'NISN': s.nisn,
+      'Kelas': s.className,
+      'Jenis Kelamin': s.gender === 'L' ? 'Laki-laki' : 'Perempuan',
+      'Nama Wali Murid': s.parentName || '-',
+      'Nomor HP / WhatsApp Wali': s.parentPhone || '-',
+      'Tanggal Pemantauan': selectedDate,
+      'Status': 'Belum Melakukan Presensi'
+    }));
+
+    const ws = XLSX.utils.json_to_sheet(exportData);
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, 'Siswa_Belum_Absen');
+    XLSX.writeFile(wb, `Siswa_Belum_Absen_${selectedDate}.xlsx`);
+  };
+
+  // Helper WhatsApp generator
+  const getWhatsAppUrl = (phone?: string, studentName?: string, className?: string) => {
+    if (!phone || phone === '-' || phone.length < 5) return null;
+    let clean = phone.replace(/[^0-9]/g, '');
+    if (clean.startsWith('0')) {
+      clean = '62' + clean.slice(1);
+    }
+    const text = encodeURIComponent(
+      `Assalamu'alaikum Warahmatullahi Wabarakatuh.\n\n` +
+      `Bapak/Ibu Orang Tua / Wali dari ananda *${studentName || 'Siswa'}* (Kelas ${className || '-'}), kami dari pihak sekolah *SMA Islam Ra'iyatul Husnan* mengonfirmasi perihal kehadiran ananda di sekolah hari ini (${selectedDate}) yang belum tercatat pada sistem presensi digital.\n\n` +
+      `Mohon informasinya apakah ananda berhalangan hadir (Sakit/Izin/Lainnya). Terima kasih atas kerja samanya.\n\nWassalamu'alaikum Wr. Wb.`
+    );
+    return `https://wa.me/${clean}?text=${text}`;
+  };
 
   // Calculate 30 Days Statistics Data for Charts (aligned with WIB date)
   const past30DaysData = useMemo(() => {
@@ -558,13 +688,17 @@ export const MainDashboardOverview: React.FC<MainDashboardOverviewProps> = ({
         </div>
 
         {/* Card 2: Hadir (Selected Date) */}
-        <div className="bg-white p-5 rounded-2xl border border-slate-200/80 shadow-xs hover:shadow-md transition-all">
+        <div
+          onClick={() => setRosterTab('recorded')}
+          className="bg-white p-5 rounded-2xl border border-slate-200/80 shadow-xs hover:shadow-md hover:border-emerald-300 transition-all cursor-pointer group"
+          title="Klik untuk melihat daftar siswa yang sudah hadir"
+        >
           <div className="flex items-center justify-between mb-3">
             <span className="text-xs font-extrabold text-emerald-800 uppercase tracking-wider flex items-center gap-1">
               <span>Hadir</span>
               <span className="text-[10px] font-bold text-slate-500 lowercase">({isViewingToday ? 'hari ini' : selectedDate})</span>
             </span>
-            <div className="w-10 h-10 rounded-xl bg-emerald-100 text-emerald-800 flex items-center justify-center font-bold">
+            <div className="w-10 h-10 rounded-xl bg-emerald-100 text-emerald-800 group-hover:bg-emerald-200 group-hover:scale-105 transition-all flex items-center justify-center font-bold">
               <UserCheck className="w-5 h-5" />
             </div>
           </div>
@@ -576,9 +710,15 @@ export const MainDashboardOverview: React.FC<MainDashboardOverviewProps> = ({
               {currentHadirPercentage}% Kehadiran
             </span>
           </div>
-          <p className="text-[11px] text-slate-500 font-medium mt-2">
-            {onTimeCount} Tepat Waktu • {currentLateStudents.length} Terlambat
-          </p>
+          <div className="flex items-center justify-between mt-2">
+            <p className="text-[11px] text-slate-500 font-medium">
+              {onTimeCount} Tepat Waktu • {currentLateStudents.length} Terlambat
+            </p>
+            <span className="text-[10px] font-bold text-emerald-700 group-hover:underline inline-flex items-center gap-0.5">
+              <span>Buka Data</span>
+              <ChevronRight className="w-3 h-3" />
+            </span>
+          </div>
         </div>
 
         {/* Card 3: Sakit & Izin */}
@@ -609,14 +749,18 @@ export const MainDashboardOverview: React.FC<MainDashboardOverviewProps> = ({
         </div>
 
         {/* Card 4: Alpa / Belum Presensi */}
-        <div className="bg-white p-5 rounded-2xl border border-slate-200/80 shadow-xs hover:shadow-md transition-all">
+        <div
+          onClick={() => setRosterTab('unrecorded')}
+          className="bg-white p-5 rounded-2xl border border-slate-200/80 shadow-xs hover:shadow-md hover:border-rose-300 transition-all cursor-pointer group"
+          title="Klik untuk membuka daftar siswa yang belum absen"
+        >
           <div className="flex items-center justify-between mb-3">
             <span className="text-xs font-extrabold text-rose-800 uppercase tracking-wider flex items-center gap-1">
               <span>Alpa / Belum Absen</span>
               <span className="text-[10px] font-bold text-slate-500 lowercase">({isViewingToday ? 'hari ini' : selectedDate})</span>
             </span>
-            <div className="w-10 h-10 rounded-xl bg-rose-100 text-rose-800 flex items-center justify-center font-bold">
-              <AlertTriangle className="w-5 h-5" />
+            <div className="w-10 h-10 rounded-xl bg-rose-100 text-rose-800 group-hover:bg-rose-200 group-hover:scale-105 transition-all flex items-center justify-center font-bold">
+              <UserX className="w-5 h-5" />
             </div>
           </div>
           <div className="flex items-baseline justify-between">
@@ -625,9 +769,15 @@ export const MainDashboardOverview: React.FC<MainDashboardOverviewProps> = ({
               {currentAlpa} Alpa • {currentUnrecordedCount} Belum
             </span>
           </div>
-          <p className="text-[11px] text-slate-500 font-medium mt-2">
-            Siswa yang belum ada catatan presensi
-          </p>
+          <div className="flex items-center justify-between mt-2">
+            <p className="text-[11px] text-slate-500 font-medium">
+              Siswa yang belum ada catatan presensi
+            </p>
+            <span className="text-[10px] font-bold text-rose-700 group-hover:underline inline-flex items-center gap-0.5">
+              <span>Buka Daftar</span>
+              <ChevronRight className="w-3 h-3" />
+            </span>
+          </div>
         </div>
       </div>
 
@@ -635,147 +785,429 @@ export const MainDashboardOverview: React.FC<MainDashboardOverviewProps> = ({
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         {/* Left Column (2 Cols): Student Attendance Roster on Selected Date */}
         <div className="lg:col-span-2 bg-white p-5 rounded-3xl border border-slate-200/80 shadow-xs space-y-4">
+          {/* Header with Dual Tabs: Sudah Absen vs Belum Absen */}
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 pb-3">
-            <div className="flex items-center gap-2">
-              <div className="relative">
-                <Activity className="w-5 h-5 text-emerald-600" />
-                {isViewingToday && <span className="absolute -top-1 -right-1 w-2.5 h-2.5 bg-emerald-500 rounded-full animate-ping" />}
-              </div>
-              <div>
-                <h3 className="text-sm font-black text-slate-900 flex items-center gap-2">
-                  <span>Data Siswa yang Sudah Absen</span>
-                  <span className="text-xs font-bold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-lg border border-emerald-100">
-                    {filteredFeedRecords.length} / {currentRecords.length} Siswa
-                  </span>
-                </h3>
-                <p className="text-[11px] text-slate-500 font-medium">
-                  {formatIndonesianDate(selectedDate)}
-                </p>
-              </div>
-            </div>
-
-            <button
-              onClick={() => onNavigateTab('reports')}
-              className="text-xs font-bold text-emerald-700 hover:text-emerald-800 flex items-center gap-1 cursor-pointer self-end sm:self-auto"
-            >
-              <span>Laporan Lengkap & Rekap</span>
-              <ArrowRight className="w-3.5 h-3.5" />
-            </button>
-          </div>
-
-          {/* Search and Filters inside Feed */}
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-1">
-            <div className="relative">
-              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-              <input
-                type="text"
-                placeholder="Cari siswa atau NISN..."
-                value={feedSearch}
-                onChange={(e) => setFeedSearch(e.target.value)}
-                className="w-full pl-8 pr-3 py-1.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-medium focus:bg-white focus:outline-emerald-600 transition-all"
-              />
-            </div>
-
-            <div>
-              <select
-                value={feedClassFilter}
-                onChange={(e) => setFeedClassFilter(e.target.value)}
-                className="w-full px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-medium focus:bg-white focus:outline-emerald-600 transition-all cursor-pointer"
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                onClick={() => setRosterTab('recorded')}
+                className={`flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-black transition-all cursor-pointer ${
+                  rosterTab === 'recorded'
+                    ? 'bg-emerald-800 text-white shadow-xs'
+                    : 'bg-slate-100 text-slate-600 hover:bg-slate-200 hover:text-slate-900'
+                }`}
               >
-                <option value="all">Semua Kelas ({classes.length})</option>
-                {classes.map(c => (
-                  <option key={c.id} value={c.id}>{c.name}</option>
-                ))}
-              </select>
+                <UserCheck className="w-4 h-4 text-emerald-300" />
+                <span>Sudah Absen</span>
+                <span className={`text-[10px] font-black px-2 py-0.5 rounded-full ${
+                  rosterTab === 'recorded' ? 'bg-emerald-950 text-emerald-200' : 'bg-slate-200 text-slate-700'
+                }`}>
+                  {currentRecords.length}
+                </span>
+              </button>
+
+              <button
+                onClick={() => setRosterTab('unrecorded')}
+                className={`flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-black transition-all cursor-pointer relative ${
+                  rosterTab === 'unrecorded'
+                    ? 'bg-rose-700 text-white shadow-xs'
+                    : 'bg-rose-50 text-rose-800 hover:bg-rose-100 border border-rose-200'
+                }`}
+              >
+                <UserX className="w-4 h-4 text-rose-300" />
+                <span>Daftar Siswa Belum Absen</span>
+                <span className={`text-[10px] font-black px-2 py-0.5 rounded-full ${
+                  rosterTab === 'unrecorded'
+                    ? 'bg-rose-950 text-rose-200'
+                    : 'bg-rose-200 text-rose-900'
+                }`}>
+                  {unrecordedStudents.length} Siswa
+                </span>
+                {unrecordedStudents.length > 0 && rosterTab !== 'unrecorded' && (
+                  <span className="w-2.5 h-2.5 rounded-full bg-rose-500 absolute -top-1 -right-1 animate-ping" />
+                )}
+              </button>
             </div>
 
-            <div>
-              <select
-                value={feedStatusFilter}
-                onChange={(e) => setFeedStatusFilter(e.target.value)}
-                className="w-full px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-medium focus:bg-white focus:outline-emerald-600 transition-all cursor-pointer"
+            <div className="flex items-center gap-2 self-end sm:self-auto">
+              {rosterTab === 'unrecorded' ? (
+                <button
+                  onClick={handleExportUnrecordedExcel}
+                  className="px-3 py-1.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 rounded-xl text-xs font-bold transition-all cursor-pointer inline-flex items-center gap-1.5"
+                  title="Unduh Data Siswa yang Belum Absen ke format Excel"
+                >
+                  <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-700" />
+                  <span>Ekspor Excel</span>
+                </button>
+              ) : null}
+
+              <button
+                onClick={() => onNavigateTab('reports')}
+                className="text-xs font-bold text-emerald-700 hover:text-emerald-800 flex items-center gap-1 cursor-pointer"
               >
-                <option value="all">Semua Status</option>
-                <option value="Hadir">Hadir ({currentHadir})</option>
-                <option value="terlambat">Terlambat ({currentLateStudents.length})</option>
-                <option value="Sakit">Sakit ({currentSakit})</option>
-                <option value="Izin">Izin ({currentIzin})</option>
-                <option value="Alpa">Alpa ({currentAlpa})</option>
-              </select>
+                <span>Laporan Rekap</span>
+                <ArrowRight className="w-3.5 h-3.5" />
+              </button>
             </div>
           </div>
 
-          {/* Student List View */}
-          <div className="space-y-2 max-h-[380px] overflow-y-auto pr-1">
-            {filteredFeedRecords.length === 0 ? (
-              <div className="p-8 text-center bg-slate-50 rounded-2xl border border-dashed border-slate-200 text-xs text-slate-500 space-y-2">
-                <p className="font-bold">Tidak ada data presensi yang sesuai dengan filter.</p>
-                {isViewingToday && todayRecordsCount === 0 && (
-                  <div className="pt-2">
-                    <button
-                      onClick={() => {
-                        setUserPickedDate(true);
-                        setSelectedDate(latestRecordedDate);
-                      }}
-                      className="px-4 py-2 bg-emerald-700 hover:bg-emerald-800 text-white rounded-xl text-xs font-bold shadow-xs cursor-pointer inline-flex items-center gap-1.5"
-                    >
-                      <Calendar className="w-3.5 h-3.5" />
-                      <span>Buka Data Tanggal Terakhir ({latestRecordedDate})</span>
-                    </button>
+          {/* Alert Notice on Recorded Tab if Unrecorded Students Exist */}
+          {rosterTab === 'recorded' && unrecordedStudents.length > 0 && (
+            <div className="p-3 bg-amber-50 border border-amber-200 text-amber-950 rounded-2xl text-xs font-medium flex items-center justify-between gap-3 shadow-2xs">
+              <div className="flex items-center gap-2 min-w-0">
+                <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+                <span className="truncate">
+                  Terdapat <strong className="text-rose-700">{unrecordedStudents.length} siswa</strong> yang belum melakukan presensi pada tanggal {formatIndonesianDate(selectedDate)}.
+                </span>
+              </div>
+              <button
+                onClick={() => setRosterTab('unrecorded')}
+                className="px-3 py-1 bg-rose-700 hover:bg-rose-800 text-white font-extrabold rounded-xl text-[11px] shrink-0 transition-all cursor-pointer shadow-2xs inline-flex items-center gap-1"
+              >
+                <span>Buka Siswa Belum Absen</span>
+                <ChevronRight className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+
+          {/* Quick Success Toast when Attendance is Manually Recorded */}
+          {quickSuccessStudent && (
+            <div className="p-3 bg-emerald-50 border border-emerald-300 text-emerald-900 rounded-2xl text-xs font-bold flex items-center justify-between gap-2 shadow-2xs animate-fadeIn">
+              <div className="flex items-center gap-2">
+                <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                <span>Presensi ananda <strong>{quickSuccessStudent}</strong> berhasil dicatat dan diproses ke sistem!</span>
+              </div>
+              <button
+                onClick={() => setQuickSuccessStudent(null)}
+                className="text-emerald-700 hover:text-emerald-900 text-[11px] cursor-pointer font-extrabold px-2 py-0.5 rounded-lg hover:bg-emerald-100"
+              >
+                Tutup
+              </button>
+            </div>
+          )}
+
+          {/* ================= VIEW 1: DATA SISWA YANG SUDAH ABSEN ================= */}
+          {rosterTab === 'recorded' && (
+            <div className="space-y-3">
+              {/* Search and Filters inside Feed */}
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-1">
+                <div className="relative">
+                  <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    placeholder="Cari siswa atau NISN..."
+                    value={feedSearch}
+                    onChange={(e) => setFeedSearch(e.target.value)}
+                    className="w-full pl-8 pr-3 py-1.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-medium focus:bg-white focus:outline-emerald-600 transition-all"
+                  />
+                </div>
+
+                <div>
+                  <select
+                    value={feedClassFilter}
+                    onChange={(e) => setFeedClassFilter(e.target.value)}
+                    className="w-full px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-medium focus:bg-white focus:outline-emerald-600 transition-all cursor-pointer"
+                  >
+                    <option value="all">Semua Kelas ({classes.length})</option>
+                    {classes.map(c => (
+                      <option key={c.id} value={c.id}>{c.name}</option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <select
+                    value={feedStatusFilter}
+                    onChange={(e) => setFeedStatusFilter(e.target.value)}
+                    className="w-full px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-medium focus:bg-white focus:outline-emerald-600 transition-all cursor-pointer"
+                  >
+                    <option value="all">Semua Status</option>
+                    <option value="Hadir">Hadir ({currentHadir})</option>
+                    <option value="terlambat">Terlambat ({currentLateStudents.length})</option>
+                    <option value="Sakit">Sakit ({currentSakit})</option>
+                    <option value="Izin">Izin ({currentIzin})</option>
+                    <option value="Alpa">Alpa ({currentAlpa})</option>
+                  </select>
+                </div>
+              </div>
+
+              {/* Student Recorded List View */}
+              <div className="space-y-2 max-h-[420px] overflow-y-auto pr-1">
+                {filteredFeedRecords.length === 0 ? (
+                  <div className="p-8 text-center bg-slate-50 rounded-2xl border border-dashed border-slate-200 text-xs text-slate-500 space-y-2">
+                    <p className="font-bold">Tidak ada data presensi yang sesuai dengan filter.</p>
+                    {isViewingToday && todayRecordsCount === 0 && (
+                      <div className="pt-2">
+                        <button
+                          onClick={() => {
+                            setUserPickedDate(true);
+                            setSelectedDate(latestRecordedDate);
+                          }}
+                          className="px-4 py-2 bg-emerald-700 hover:bg-emerald-800 text-white rounded-xl text-xs font-bold shadow-xs cursor-pointer inline-flex items-center gap-1.5"
+                        >
+                          <Calendar className="w-3.5 h-3.5" />
+                          <span>Buka Data Tanggal Terakhir ({latestRecordedDate})</span>
+                        </button>
+                      </div>
+                    )}
                   </div>
+                ) : (
+                  filteredFeedRecords.map((rec) => {
+                    const isLate = rec.status === 'Hadir' && (rec.time > '07:15:00' || (rec.notes && rec.notes.toLowerCase().includes('terlambat')));
+                    return (
+                      <div
+                        key={rec.id}
+                        className="flex items-center justify-between p-3 bg-slate-50 hover:bg-slate-100/90 rounded-2xl border border-slate-100 hover:border-slate-200 transition-all"
+                      >
+                        <div className="flex items-center gap-3 min-w-0">
+                          <div className={`w-9 h-9 rounded-xl font-black flex items-center justify-center text-xs shrink-0 shadow-xs ${
+                            rec.status === 'Hadir' ? 'bg-emerald-800 text-amber-300' :
+                            rec.status === 'Sakit' ? 'bg-blue-700 text-white' :
+                            rec.status === 'Izin' ? 'bg-amber-600 text-white' : 'bg-rose-700 text-white'
+                          }`}>
+                            {rec.studentName ? rec.studentName.charAt(0) : '?'}
+                          </div>
+                          <div className="min-w-0">
+                            <p className="text-xs font-black text-slate-900 truncate">{rec.studentName}</p>
+                            <p className="text-[10px] text-slate-500 font-mono">
+                              NISN: <span className="font-bold text-slate-700">{rec.nisn}</span> • <span className="font-semibold text-emerald-800">{rec.className || '-'}</span>
+                              {rec.notes ? ` • ${rec.notes}` : ''}
+                            </p>
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-2.5 text-right shrink-0">
+                          <div>
+                            <div className="flex items-center justify-end gap-1">
+                              <span className={`inline-block px-2 py-0.5 rounded-full font-black text-[10px] ${
+                                rec.status === 'Hadir' ? 'bg-emerald-100 text-emerald-800' :
+                                rec.status === 'Sakit' ? 'bg-blue-100 text-blue-800' :
+                                rec.status === 'Izin' ? 'bg-amber-100 text-amber-800' : 'bg-rose-100 text-rose-800'
+                              }`}>
+                                {rec.status}
+                              </span>
+                              {isLate && (
+                                <span className="inline-block px-1.5 py-0.5 rounded-md font-extrabold text-[9px] bg-amber-100 text-amber-800 border border-amber-200">
+                                  Terlambat
+                                </span>
+                              )}
+                            </div>
+                            <p className="text-[10px] font-mono text-slate-500 mt-0.5">
+                              {rec.time && rec.time !== '-' ? `${rec.time} WIB` : 'Dispensasi/KBM'}
+                            </p>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })
                 )}
               </div>
-            ) : (
-              filteredFeedRecords.map((rec) => {
-                const isLate = rec.status === 'Hadir' && (rec.time > '07:15:00' || (rec.notes && rec.notes.toLowerCase().includes('terlambat')));
-                return (
-                  <div
-                    key={rec.id}
-                    className="flex items-center justify-between p-3 bg-slate-50 hover:bg-slate-100/90 rounded-2xl border border-slate-100 hover:border-slate-200 transition-all"
-                  >
-                    <div className="flex items-center gap-3 min-w-0">
-                      <div className={`w-9 h-9 rounded-xl font-black flex items-center justify-center text-xs shrink-0 shadow-xs ${
-                        rec.status === 'Hadir' ? 'bg-emerald-800 text-amber-300' :
-                        rec.status === 'Sakit' ? 'bg-blue-700 text-white' :
-                        rec.status === 'Izin' ? 'bg-amber-600 text-white' : 'bg-rose-700 text-white'
-                      }`}>
-                        {rec.studentName ? rec.studentName.charAt(0) : '?'}
-                      </div>
-                      <div className="min-w-0">
-                        <p className="text-xs font-black text-slate-900 truncate">{rec.studentName}</p>
-                        <p className="text-[10px] text-slate-500 font-mono">
-                          NISN: <span className="font-bold text-slate-700">{rec.nisn}</span> • <span className="font-semibold text-emerald-800">{rec.className || '-'}</span>
-                          {rec.notes ? ` • ${rec.notes}` : ''}
-                        </p>
-                      </div>
-                    </div>
+            </div>
+          )}
 
-                    <div className="flex items-center gap-2.5 text-right shrink-0">
-                      <div>
-                        <div className="flex items-center justify-end gap-1">
-                          <span className={`inline-block px-2 py-0.5 rounded-full font-black text-[10px] ${
-                            rec.status === 'Hadir' ? 'bg-emerald-100 text-emerald-800' :
-                            rec.status === 'Sakit' ? 'bg-blue-100 text-blue-800' :
-                            rec.status === 'Izin' ? 'bg-amber-100 text-amber-800' : 'bg-rose-100 text-rose-800'
-                          }`}>
-                            {rec.status}
-                          </span>
-                          {isLate && (
-                            <span className="inline-block px-1.5 py-0.5 rounded-md font-extrabold text-[9px] bg-amber-100 text-amber-800 border border-amber-200">
-                              Terlambat
-                            </span>
-                          )}
-                        </div>
-                        <p className="text-[10px] font-mono text-slate-500 mt-0.5">
-                          {rec.time && rec.time !== '-' ? `${rec.time} WIB` : 'Dispensasi/KBM'}
-                        </p>
-                      </div>
-                    </div>
+          {/* ================= VIEW 2: DAFTAR DATA SISWA YANG BELUM ABSEN ================= */}
+          {rosterTab === 'unrecorded' && (
+            <div className="space-y-3">
+              {/* Info banner about unrecorded roster */}
+              <div className="p-3 bg-rose-50 border border-rose-200 text-rose-950 rounded-2xl text-xs space-y-1">
+                <div className="flex items-center justify-between">
+                  <span className="font-black flex items-center gap-1.5 text-rose-900">
+                    <UserX className="w-4 h-4 text-rose-700" />
+                    <span>Daftar Siswa Belum Absen — {formatIndonesianDate(selectedDate)}</span>
+                  </span>
+                  <span className="px-2.5 py-0.5 bg-rose-200 text-rose-900 rounded-full font-black text-[10px]">
+                    {filteredUnrecordedStudents.length} dari {unrecordedStudents.length} Siswa
+                  </span>
+                </div>
+                <p className="text-[11px] text-rose-800 font-medium leading-relaxed">
+                  Menampilkan siswa yang belum memiliki catatan presensi masuk (Hadir/Sakit/Izin/Alpa) pada tanggal ini. Anda dapat langsung mengonfirmasi ke orang tua siswa via WhatsApp atau menandai presensi secara manual.
+                </p>
+              </div>
+
+              {/* Class Pills Quick Filter */}
+              {classes.length > 0 && unrecordedStudents.length > 0 && (
+                <div className="flex items-center gap-1.5 overflow-x-auto pb-1 pt-0.5">
+                  <span className="text-[10px] font-bold text-slate-400 shrink-0">Filter Kelas:</span>
+                  <button
+                    onClick={() => setUnrecordedClassFilter('all')}
+                    className={`px-2.5 py-1 rounded-lg text-[10px] font-bold shrink-0 transition-all cursor-pointer ${
+                      unrecordedClassFilter === 'all'
+                        ? 'bg-rose-700 text-white shadow-2xs'
+                        : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                    }`}
+                  >
+                    Semua ({unrecordedStudents.length})
+                  </button>
+                  {classes.map(c => {
+                    const count = unrecordedCountByClass.get(c.name) || 0;
+                    if (count === 0) return null;
+                    return (
+                      <button
+                        key={c.id}
+                        onClick={() => setUnrecordedClassFilter(c.id)}
+                        className={`px-2.5 py-1 rounded-lg text-[10px] font-bold shrink-0 transition-all cursor-pointer inline-flex items-center gap-1 ${
+                          unrecordedClassFilter === c.id
+                            ? 'bg-rose-700 text-white shadow-2xs'
+                            : 'bg-rose-100/70 text-rose-900 hover:bg-rose-200/80 border border-rose-200'
+                        }`}
+                      >
+                        <span>{c.name}</span>
+                        <span className="font-black px-1.5 py-0.2 rounded-full bg-rose-200 text-rose-950 text-[9px]">
+                          {count}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+
+              {/* Search and Filters inside Unrecorded View */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <div className="relative">
+                  <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    placeholder="Cari nama siswa, NISN, atau wali..."
+                    value={unrecordedSearch}
+                    onChange={(e) => setUnrecordedSearch(e.target.value)}
+                    className="w-full pl-8 pr-3 py-1.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-medium focus:bg-white focus:outline-rose-600 transition-all"
+                  />
+                </div>
+
+                <div>
+                  <select
+                    value={unrecordedClassFilter}
+                    onChange={(e) => setUnrecordedClassFilter(e.target.value)}
+                    className="w-full px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-medium focus:bg-white focus:outline-rose-600 transition-all cursor-pointer"
+                  >
+                    <option value="all">Semua Rombel Kelas ({classes.length})</option>
+                    {classes.map(c => {
+                      const count = unrecordedCountByClass.get(c.name) || 0;
+                      return (
+                        <option key={c.id} value={c.id}>
+                          {c.name} {count > 0 ? `(${count} belum absen)` : '(Lengkap)'}
+                        </option>
+                      );
+                    })}
+                  </select>
+                </div>
+              </div>
+
+              {/* Unrecorded Students List */}
+              <div className="space-y-2 max-h-[420px] overflow-y-auto pr-1">
+                {unrecordedStudents.length === 0 ? (
+                  <div className="p-8 text-center bg-emerald-50 rounded-2xl border border-dashed border-emerald-200 text-xs text-emerald-800 space-y-2">
+                    <p className="text-sm font-black">🎉 Alhamdulillah! Seluruh Siswa Sudah Terdata Absensinya!</p>
+                    <p className="text-slate-600 font-medium">
+                      Tidak ada siswa yang belum absen pada {formatIndonesianDate(selectedDate)}.
+                    </p>
                   </div>
-                );
-              })
-            )}
-          </div>
+                ) : filteredUnrecordedStudents.length === 0 ? (
+                  <div className="p-6 text-center bg-slate-50 rounded-2xl border border-dashed border-slate-200 text-xs text-slate-500">
+                    <p className="font-bold">Tidak ada data siswa belum absen yang sesuai dengan kata kunci atau filter kelas.</p>
+                  </div>
+                ) : (
+                  filteredUnrecordedStudents.map((st, idx) => {
+                    const waUrl = getWhatsAppUrl(st.parentPhone, st.name, st.className);
+                    const isRecordingThis = isRecordingStudentId === st.id;
+
+                    return (
+                      <div
+                        key={st.id}
+                        className="p-3 bg-white hover:bg-slate-50/90 rounded-2xl border border-slate-200 shadow-2xs hover:border-slate-300 transition-all space-y-2"
+                      >
+                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                          <div className="flex items-center gap-3 min-w-0">
+                            <div className="w-9 h-9 rounded-xl font-black bg-rose-100 text-rose-800 border border-rose-200 flex items-center justify-center text-xs shrink-0 shadow-2xs">
+                              {st.name ? st.name.charAt(0) : '?'}
+                            </div>
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-2 flex-wrap">
+                                <span className="text-[11px] font-mono text-slate-400">#{idx + 1}</span>
+                                <p className="text-xs font-black text-slate-900 truncate">{st.name}</p>
+                                <span className="text-[10px] font-extrabold px-2 py-0.5 bg-emerald-100 text-emerald-800 rounded-md">
+                                  {st.className || 'Tanpa Kelas'}
+                                </span>
+                                <span className="text-[10px] font-bold px-1.5 py-0.5 bg-slate-100 text-slate-600 rounded-md">
+                                  {st.gender === 'L' ? 'L' : 'P'}
+                                </span>
+                              </div>
+                              <p className="text-[10px] text-slate-500 font-mono mt-0.5">
+                                NISN: <span className="font-bold text-slate-700">{st.nisn}</span>
+                                {st.parentName && (
+                                  <> • Wali: <span className="font-semibold text-slate-700">{st.parentName}</span></>
+                                )}
+                                {st.parentPhone && (
+                                  <> • HP: <span className="font-semibold text-slate-700">{st.parentPhone}</span></>
+                                )}
+                              </p>
+                            </div>
+                          </div>
+
+                          {/* Actions: WA to Guardian & Quick Mark */}
+                          <div className="flex items-center gap-1.5 flex-wrap self-end sm:self-auto shrink-0">
+                            {/* WhatsApp Button */}
+                            {waUrl ? (
+                              <a
+                                href={waUrl}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="px-2.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-[10px] font-extrabold inline-flex items-center gap-1.5 shadow-2xs transition-all cursor-pointer"
+                                title="Kirim pesan konfirmasi kehadiran ke WhatsApp Wali Murid"
+                              >
+                                <MessageCircle className="w-3.5 h-3.5" />
+                                <span>Hubungi WA</span>
+                              </a>
+                            ) : (
+                              <span className="text-[9px] text-slate-400 bg-slate-100 px-2 py-1 rounded-lg">
+                                WA (-)
+                              </span>
+                            )}
+
+                            {/* Quick Attendance Recording Dropdown / Buttons */}
+                            <div className="flex items-center gap-1 bg-slate-50 p-1 rounded-xl border border-slate-200">
+                              <span className="text-[9px] font-bold text-slate-400 px-1 hidden md:inline">Catat:</span>
+                              <button
+                                disabled={isRecordingThis}
+                                onClick={() => handleQuickRecordAttendance(st, 'Hadir')}
+                                className="px-2 py-1 bg-emerald-100 hover:bg-emerald-200 text-emerald-800 rounded-lg text-[9px] font-black transition-all cursor-pointer disabled:opacity-50"
+                                title="Tandai Hadir di Dashboard"
+                              >
+                                {isRecordingThis ? '...' : 'Hadir'}
+                              </button>
+                              <button
+                                disabled={isRecordingThis}
+                                onClick={() => handleQuickRecordAttendance(st, 'Sakit')}
+                                className="px-2 py-1 bg-blue-100 hover:bg-blue-200 text-blue-800 rounded-lg text-[9px] font-black transition-all cursor-pointer disabled:opacity-50"
+                                title="Tandai Sakit"
+                              >
+                                Sakit
+                              </button>
+                              <button
+                                disabled={isRecordingThis}
+                                onClick={() => handleQuickRecordAttendance(st, 'Izin')}
+                                className="px-2 py-1 bg-amber-100 hover:bg-amber-200 text-amber-800 rounded-lg text-[9px] font-black transition-all cursor-pointer disabled:opacity-50"
+                                title="Tandai Izin"
+                              >
+                                Izin
+                              </button>
+                              <button
+                                disabled={isRecordingThis}
+                                onClick={() => handleQuickRecordAttendance(st, 'Alpa')}
+                                className="px-2 py-1 bg-rose-100 hover:bg-rose-200 text-rose-800 rounded-lg text-[9px] font-black transition-all cursor-pointer disabled:opacity-50"
+                                title="Tandai Alpa"
+                              >
+                                Alpa
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+            </div>
+          )}
         </div>
 
         {/* Right Column (1 Col): Late Arrivals & Quick Rombel Breakdown */}
@@ -844,10 +1276,33 @@ export const MainDashboardOverview: React.FC<MainDashboardOverviewProps> = ({
                 const totalInClass = classStudents.length || 1;
                 const pct = Math.round((classHadir / totalInClass) * 100);
 
+                const unrecCount = Math.max(0, classStudents.length - classAtt.length);
+
                 return (
-                  <div key={c.id} className="p-2.5 bg-slate-50 rounded-xl border border-slate-100 space-y-1">
+                  <div
+                    key={c.id}
+                    onClick={() => {
+                      if (unrecCount > 0) {
+                        setRosterTab('unrecorded');
+                        setUnrecordedClassFilter(c.id);
+                      }
+                    }}
+                    className={`p-2.5 rounded-xl border space-y-1 transition-all ${
+                      unrecCount > 0
+                        ? 'bg-slate-50 hover:bg-rose-50/50 border-slate-100 hover:border-rose-200 cursor-pointer'
+                        : 'bg-slate-50 border-slate-100'
+                    }`}
+                    title={unrecCount > 0 ? `Klik untuk melihat ${unrecCount} siswa ${c.name} yang belum absen` : `${c.name} lengkap`}
+                  >
                     <div className="flex items-center justify-between text-xs">
-                      <span className="font-extrabold text-slate-900">{c.name}</span>
+                      <div className="flex items-center gap-1.5">
+                        <span className="font-extrabold text-slate-900">{c.name}</span>
+                        {unrecCount > 0 && (
+                          <span className="text-[9px] font-black px-1.5 py-0.2 bg-rose-100 text-rose-800 rounded-md">
+                            {unrecCount} Belum
+                          </span>
+                        )}
+                      </div>
                       <span className="font-bold text-emerald-700">{classHadir} / {classStudents.length} Hadir ({pct}%)</span>
                     </div>
                     <div className="w-full bg-slate-200 h-1.5 rounded-full overflow-hidden">
