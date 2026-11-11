@@ -2,6 +2,7 @@ import React, { useState, useEffect, useMemo } from 'react';
 import { User, Student, ClassRoom, AttendanceRecord, BKNote, Teacher, BKLetterType } from '../types';
 import { BKCounselingSection } from './BKCounselingSection';
 import { BKLetterManagementSection } from './BKLetterManagementSection';
+import { BK40DayMonitoringSection } from './BK40DayMonitoringSection';
 import { TeacherClassAdminSection } from './TeacherClassAdminSection';
 import { TeacherProfileModal } from './TeacherProfileModal';
 import { DisciplineAnalysis } from './DisciplineAnalysis';
@@ -26,7 +27,7 @@ interface BKDashboardProps {
   bkNotes: BKNote[];
   onRefreshData: () => void;
   externalActiveTab?: string;
-  onTabChange?: (tab: 'dashboard' | 'discipline' | 'bk' | 'letters' | 'teacherAdmin' | 'scan' | 'reports') => void;
+  onTabChange?: (tab: 'dashboard' | 'discipline' | 'bk' | 'letters' | 'monitoring40' | 'teacherAdmin' | 'scan' | 'reports') => void;
   onUserUpdate?: (updatedUser: User) => void;
 }
 
@@ -43,10 +44,10 @@ export const BKDashboard: React.FC<BKDashboardProps> = ({
   onUserUpdate
 }) => {
   // Available tabs for BK Role
-  type BKTabType = 'bk' | 'letters' | 'discipline' | 'dashboard' | 'teacherAdmin' | 'scan' | 'reports';
+  type BKTabType = 'bk' | 'letters' | 'monitoring40' | 'discipline' | 'dashboard' | 'teacherAdmin' | 'scan' | 'reports';
 
   const [activeTab, setActiveTab] = useState<BKTabType>(() => {
-    if (externalActiveTab && ['bk', 'letters', 'discipline', 'dashboard', 'teacherAdmin', 'scan', 'reports'].includes(externalActiveTab)) {
+    if (externalActiveTab && ['bk', 'letters', 'monitoring40', 'discipline', 'dashboard', 'teacherAdmin', 'scan', 'reports'].includes(externalActiveTab)) {
       return externalActiveTab as BKTabType;
     }
     return 'bk';
@@ -58,7 +59,7 @@ export const BKDashboard: React.FC<BKDashboardProps> = ({
 
   // Keep activeTab in sync with externalActiveTab changes (e.g. from Left Sidebar)
   useEffect(() => {
-    if (externalActiveTab && ['bk', 'letters', 'discipline', 'dashboard', 'teacherAdmin', 'scan', 'reports'].includes(externalActiveTab)) {
+    if (externalActiveTab && ['bk', 'letters', 'monitoring40', 'discipline', 'dashboard', 'teacherAdmin', 'scan', 'reports'].includes(externalActiveTab)) {
       setActiveTab(externalActiveTab as BKTabType);
     }
   }, [externalActiveTab]);
@@ -186,6 +187,21 @@ export const BKDashboard: React.FC<BKDashboardProps> = ({
             </span>
           </button>
 
+          {/* Fitur Monitoring 40 Hari Siswa Bermasalah Rujukan Wali Kelas */}
+          <button
+            onClick={() => handleTabSelect('monitoring40')}
+            className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold transition-all cursor-pointer shrink-0 ${
+              activeTab === 'monitoring40'
+                ? 'bg-amber-400 text-slate-950 font-black shadow-md'
+                : 'bg-teal-950/60 text-teal-200 hover:text-white hover:bg-teal-900/80'
+            }`}
+          >
+            <Clock className="w-4 h-4 text-amber-300" /> Monitoring 40 Hari BK
+            <span className="text-[9px] bg-emerald-950 text-emerald-300 px-2 py-0.5 rounded-full font-black border border-emerald-500/40">
+              Rujukan Wali Kelas
+            </span>
+          </button>
+
           <button
             onClick={() => handleTabSelect('discipline')}
             className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold transition-all cursor-pointer shrink-0 ${
@@ -271,6 +287,17 @@ export const BKDashboard: React.FC<BKDashboardProps> = ({
           onRefreshData={onRefreshData}
           initialStudent={letterTargetStudent}
           initialLetterType={letterTargetType}
+        />
+      )}
+
+      {/* TAB 1.7: FITUR MONITORING 40 HARI SISWA RUJUKAN WALI KELAS */}
+      {activeTab === 'monitoring40' && (
+        <BK40DayMonitoringSection
+          user={user}
+          classes={classes}
+          students={students}
+          attendanceRecords={attendanceRecords}
+          onRefreshData={onRefreshData}
         />
       )}
 

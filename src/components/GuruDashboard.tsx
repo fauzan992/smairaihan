@@ -11,10 +11,11 @@ import { MonthlyKBMReport } from './MonthlyKBMReport';
 import { MainDashboardOverview } from './MainDashboardOverview';
 import { TeacherClassAdminSection } from './TeacherClassAdminSection';
 import { TeacherProfileModal } from './TeacherProfileModal';
+import { WaliKelasMonitoringSection } from './WaliKelasMonitoringSection';
 import { BKNote } from '../types';
 import {
   UserCheck, Barcode, Calendar, FileSpreadsheet, CheckCircle2,
-  XCircle, Clock, AlertTriangle, ArrowDownToLine, Search, Save, Check, RefreshCw, DoorOpen, Heart, BookOpen, Key
+  XCircle, Clock, AlertTriangle, ArrowDownToLine, Search, Save, Check, RefreshCw, DoorOpen, Heart, BookOpen, Key, ShieldAlert
 } from 'lucide-react';
 
 interface GuruDashboardProps {
@@ -42,7 +43,15 @@ export const GuruDashboard: React.FC<GuruDashboardProps> = ({
   onTabChange,
   onUserUpdate
 }) => {
-  const [activeTab, setActiveTab] = useState<'dashboard' | 'scan' | 'checkout' | 'today' | 'reports' | 'teacherAdmin'>(
+  const isWaliKelas = useMemo(() => {
+    if (user.classId || user.assignedClassId) return true;
+    return classes.some(
+      c => c.teacherId === user.id ||
+      (c.teacherName && user.name && c.teacherName.trim().toLowerCase() === user.name.trim().toLowerCase())
+    );
+  }, [user, classes]);
+
+  const [activeTab, setActiveTab] = useState<'dashboard' | 'scan' | 'checkout' | 'today' | 'reports' | 'teacherAdmin' | 'waliMonitoring'>(
     externalActiveTab === 'teacherAdmin' ? 'teacherAdmin' : ((externalActiveTab as any) || 'dashboard')
   );
   const [reportsSubTab, setReportsSubTab] = useState<'daily' | 'monthly' | 'kbm'>('daily');
@@ -53,7 +62,7 @@ export const GuruDashboard: React.FC<GuruDashboardProps> = ({
 
   useEffect(() => {
     if (externalActiveTab) {
-      if (externalActiveTab === 'dashboard' || externalActiveTab === 'reports' || externalActiveTab === 'scan' || externalActiveTab === 'teacherAdmin') {
+      if (externalActiveTab === 'dashboard' || externalActiveTab === 'reports' || externalActiveTab === 'scan' || externalActiveTab === 'teacherAdmin' || externalActiveTab === 'waliMonitoring') {
         setActiveTab(externalActiveTab as any);
       } else if (externalActiveTab === 'master') {
         setActiveTab('today');
@@ -431,6 +440,24 @@ export const GuruDashboard: React.FC<GuruDashboardProps> = ({
           >
             <FileSpreadsheet className="w-4 h-4 text-emerald-600" /> Laporan & Ekspor Excel Kelas
           </button>
+
+          {/* Fitur Khusus Guru yang Menjadi Wali Kelas: Monitoring Kehadiran Bermasalah & Rujukan BK */}
+          {isWaliKelas && (
+            <button
+              onClick={() => setActiveTab('waliMonitoring')}
+              className={`flex items-center gap-2 px-4 py-2.5 text-xs font-extrabold rounded-2xl transition-all cursor-pointer ${
+                activeTab === 'waliMonitoring'
+                  ? 'bg-rose-600 text-white shadow-sm ring-2 ring-rose-400/40'
+                  : 'text-rose-700 bg-rose-50 hover:bg-rose-100/90 border border-rose-200'
+              }`}
+            >
+              <ShieldAlert className="w-4 h-4 text-rose-500" />
+              <span>Monitoring Siswa Wali Kelas</span>
+              <span className="text-[9px] bg-rose-200 text-rose-950 font-black px-2 py-0.5 rounded-full uppercase">
+                Rujukan BK
+              </span>
+            </button>
+          )}
         </div>
 
         <div className="p-5">
@@ -816,6 +843,17 @@ export const GuruDashboard: React.FC<GuruDashboardProps> = ({
                 />
               )}
             </div>
+          )}
+
+          {/* TAB 5: FITUR WALI KELAS - MONITORING SISWA BERMASALAH & RUJUKAN KE BK */}
+          {activeTab === 'waliMonitoring' && isWaliKelas && (
+            <WaliKelasMonitoringSection
+              user={user}
+              classes={classes}
+              students={students}
+              attendanceRecords={attendanceRecords}
+              onRefreshData={onRefreshData}
+            />
           )}
         </div>
       </div>

@@ -1659,6 +1659,40 @@ export const apiService = {
     return { success: true, message: 'Program monitoring berhasil dihapus.' };
   },
 
+  // Reset Daily Attendance (Reset Pencatatan Kehadiran Siswa Setiap Jam 12 Malam)
+  async resetDailyAttendance(): Promise<{ success: boolean; message: string; date: string }> {
+    const todayStr = getTodayWibDate();
+    try {
+      const res = await safeFetchJson<{ message?: string; todayDate?: string }>('/api/attendance/reset-daily', {
+        method: 'POST'
+      });
+
+      // Clear today's records from localStorage
+      const currentRecords = getLocalAttendance();
+      const filtered = currentRecords.filter(r => !isTodayRecord(r.date) && r.date !== todayStr);
+      saveLocalAttendance(filtered);
+
+      // Broadcast custom reset event
+      window.dispatchEvent(new CustomEvent('app:daily-reset', { detail: { date: todayStr } }));
+
+      return {
+        success: true,
+        message: res.data?.message || `Pencatatan presensi hari ini (${todayStr}) berhasil direset.`,
+        date: todayStr
+      };
+    } catch {
+      const currentRecords = getLocalAttendance();
+      const filtered = currentRecords.filter(r => !isTodayRecord(r.date) && r.date !== todayStr);
+      saveLocalAttendance(filtered);
+      window.dispatchEvent(new CustomEvent('app:daily-reset', { detail: { date: todayStr } }));
+      return {
+        success: true,
+        message: `Pencatatan presensi hari ini (${todayStr}) berhasil direset secara lokal.`,
+        date: todayStr
+      };
+    }
+  },
+
   // Attendance Scanning & Single Manual Attendance
   async scanBarcode(
     nisn: string,
@@ -1668,7 +1702,25 @@ export const apiService = {
     recordedByRole: string = 'admin',
     options?: { isManual?: boolean; student?: Partial<Student> }
   ): Promise<{ success: boolean; record?: AttendanceRecord; student?: Student; error?: string; message?: string }> {
-    const cleanNisn = String(nisn).trim();
+    // Sanitize NISN from QR codes or USB scanners (strip prefixes, carriage returns, quotes)
+    let rawStr = String(nisn || '').trim();
+    rawStr = rawStr.replace(/^["']|["']$/g, '').trim();
+    if (rawStr.startsWith('{') && rawStr.endsWith('}')) {
+      try {
+        const obj = JSON.parse(rawStr);
+        if (obj.nisn) rawStr = String(obj.nisn).trim();
+        else if (obj.id) rawStr = String(obj.id).trim();
+      } catch {}
+    }
+    if (rawStr.includes('/')) {
+      const parts = rawStr.split('/');
+      const last = parts[parts.length - 1];
+      if (last) rawStr = last.trim();
+    }
+    rawStr = rawStr.replace(/^(NISN|NIS|ID)\s*[:=-]\s*/i, '').trim();
+    const digitMatch = rawStr.match(/\d{6,14}/);
+    const cleanNisn = digitMatch ? digitMatch[0] : rawStr.replace(/[\r\n\t]/g, '').trim();
+
     const res = await safeFetchJson<{ record?: AttendanceRecord; student?: Student; message?: string }>('/api/attendance/scan', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -1697,8 +1749,13 @@ export const apiService = {
           filteredLocal.unshift(canonicalRecord);
           saveLocalAttendance(filteredLocal);
 
-          // Direct browser Supabase sync to guarantee durability across environments
-          await upsertAttendanceToBrowserSupabase(canonicalRecord);
+          // Dispatch event immediately so all open components know student is recorded
+          window.dispatchEvent(new CustomEvent('app:attendance-updated', { detail: canonicalRecord }));
+
+          // Non-blocking browser Supabase sync to never stall the scanner camera loop
+          upsertAttendanceToBrowserSupabase(canonicalRecord).catch(sbErr => {
+            console.warn('Notice syncing scan to Supabase browser client:', sbErr);
+          });
         } catch (sbErr) {
           console.warn('Notice syncing scan to Supabase browser client:', sbErr);
         }
@@ -1708,7 +1765,13 @@ export const apiService = {
 
     // Client mode attendance scanning fallback
     const students = getLocalStudents();
-    let student = students.find(s => (s.nisn || '').trim() === cleanNisn);
+    let student = students.find(s => {
+      const sNisn = (s.nisn || '').trim();
+      return sNisn === cleanNisn ||
+        (cleanNisn.length >= 6 && sNisn.includes(cleanNisn)) ||
+        sNisn.replace(/^0+/, '') === cleanNisn.replace(/^0+/, '');
+    });
+
     if (!student && options?.student && options.student.name) {
       student = {
         id: options.student.id || `std-${cleanNisn}`,
@@ -1722,7 +1785,7 @@ export const apiService = {
       };
     }
     if (!student) {
-      return { success: false, error: res.error || `Siswa dengan NISN ${nisn} tidak ditemukan dalam database.` };
+      return { success: false, error: res.error || `Siswa dengan NISN ${cleanNisn || nisn} tidak ditemukan dalam database.` };
     }
 
     const dateStr = getTodayWibDate();
@@ -1735,7 +1798,11 @@ export const apiService = {
 
     const canonicalId = `att-${dateStr}-${cleanNisn}`;
     const records = getLocalAttendance();
-    const existingIndex = records.findIndex(r => (r.nisn || '').trim() === cleanNisn && (r.date === dateStr || isTodayRecord(r.date)));
+    const existingIndex = records.findIndex(r => {
+      const rNisn = (r.nisn || '').trim();
+      return (rNisn === cleanNisn || rNisn.replace(/^0+/, '') === cleanNisn.replace(/^0+/, '')) &&
+        (r.date === dateStr || isTodayRecord(r.date));
+    });
 
     let record: AttendanceRecord;
     if (existingIndex !== -1) {
@@ -1769,9 +1836,8 @@ export const apiService = {
     }
 
     saveLocalAttendance(records);
-    try {
-      await upsertAttendanceToBrowserSupabase(record);
-    } catch {}
+    window.dispatchEvent(new CustomEvent('app:attendance-updated', { detail: record }));
+    upsertAttendanceToBrowserSupabase(record).catch(() => {});
     triggerAutoSupabaseSync();
 
     return {

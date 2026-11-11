@@ -66,8 +66,8 @@ export const MainDashboardOverview: React.FC<MainDashboardOverviewProps> = ({
     );
   }, [attendanceRecords, students]);
 
-  // Current Date string (YYYY-MM-DD) for Asia/Jakarta (WIB)
-  const todayStr = useMemo(() => getTodayWibDate(), []);
+  // Current Date string (YYYY-MM-DD) for Asia/Jakarta (WIB) with live state
+  const [todayStr, setTodayStr] = useState<string>(() => getTodayWibDate());
 
   // Compute all available dates in the attendance dataset (sorted newest to oldest)
   const availableDates = useMemo(() => {
@@ -98,21 +98,49 @@ export const MainDashboardOverview: React.FC<MainDashboardOverviewProps> = ({
   }, [validAttendanceRecords, latestRecordedDate]);
 
   // Selected date state for the dashboard:
-  // Defaults to today if today has records, otherwise defaults to the latest active attendance date
-  // so the user immediately sees the recorded student data!
+  // Strictly defaults to todayStr so every day begins with a clean slate of 0 attendance and all students listed in "Belum Absen"
   const [userPickedDate, setUserPickedDate] = useState<boolean>(false);
-  const [selectedDate, setSelectedDate] = useState<string>(() => {
-    return todayRecordsCount > 0 ? todayStr : latestRecordedDate;
-  });
+  const [selectedDate, setSelectedDate] = useState<string>(() => todayStr);
 
-  // Keep selectedDate updated if attendance data loads later or records arrive for today
+  // Midnight 12 AM Rollover Watcher (every 15 seconds) - automatically rolls date to new day at 00:00:00 WIB
   useEffect(() => {
-    if (todayRecordsCount > 0 && !userPickedDate) {
-      setSelectedDate(todayStr);
-    } else if (todayRecordsCount === 0 && !userPickedDate && latestRecordedDate) {
-      setSelectedDate(latestRecordedDate);
-    }
-  }, [todayRecordsCount, todayStr, userPickedDate, latestRecordedDate]);
+    const midnightTimer = setInterval(() => {
+      const currentWibDate = getTodayWibDate();
+      if (currentWibDate !== todayStr) {
+        console.log(`[Dashboard Midnight Rollover] Hari berganti: ${todayStr} -> ${currentWibDate}`);
+        setTodayStr(currentWibDate);
+        if (!userPickedDate) {
+          setSelectedDate(currentWibDate);
+        }
+        if (onRefreshData) onRefreshData();
+      }
+    }, 15000);
+    return () => clearInterval(midnightTimer);
+  }, [todayStr, userPickedDate, onRefreshData]);
+
+  // Listen for daily reset broadcast and attendance updates
+  useEffect(() => {
+    const handleDailyReset = () => {
+      const freshToday = getTodayWibDate();
+      setTodayStr(freshToday);
+      if (!userPickedDate) {
+        setSelectedDate(freshToday);
+      }
+      if (onRefreshData) onRefreshData();
+    };
+
+    const handleAttendanceUpdated = () => {
+      if (onRefreshData) onRefreshData();
+    };
+
+    window.addEventListener('app:daily-reset', handleDailyReset);
+    window.addEventListener('app:attendance-updated', handleAttendanceUpdated);
+
+    return () => {
+      window.removeEventListener('app:daily-reset', handleDailyReset);
+      window.removeEventListener('app:attendance-updated', handleAttendanceUpdated);
+    };
+  }, [userPickedDate, onRefreshData]);
 
   // Auto-polling every 15 seconds to fetch fresh attendance records
   useEffect(() => {

@@ -19,14 +19,18 @@ import { MonthlyKBMReport } from './MonthlyKBMReport';
 import { MainDashboardOverview } from './MainDashboardOverview';
 import { DisciplineAnalysis } from './DisciplineAnalysis';
 import { BKCounselingSection } from './BKCounselingSection';
+import { BKLetterManagementSection } from './BKLetterManagementSection';
+import { BK40DayMonitoringSection } from './BK40DayMonitoringSection';
 import { TeacherClassAdminSection } from './TeacherClassAdminSection';
 import { BKNote } from '../types';
 import {
   Users, UserCheck, GraduationCap, School, Barcode, FileSpreadsheet,
   Plus, Edit, Trash2, Search, Filter, Download, Upload, CheckCircle2,
   XCircle, Clock, AlertTriangle, RefreshCw, Key, ArrowDownToLine, Eye, DoorOpen,
-  Printer, CreditCard, Image as ImageIcon, Camera, X, Award, HeartHandshake, QrCode, BookOpen, Check, Calendar
+  Printer, CreditCard, Image as ImageIcon, Camera, X, Award, HeartHandshake, QrCode, BookOpen, Check, Calendar, ScrollText
 } from 'lucide-react';
+
+export type AdminTabType = 'dashboard' | 'master' | 'discipline' | 'bk' | 'letters' | 'monitoring40' | 'teacherAdmin' | 'waliMonitoring' | 'scan' | 'reports' | 'import' | 'settings';
 
 interface AdminDashboardProps {
   students: Student[];
@@ -35,9 +39,9 @@ interface AdminDashboardProps {
   attendanceRecords: AttendanceRecord[];
   bkNotes?: BKNote[];
   onRefreshData: () => void | Promise<void>;
-  externalActiveTab?: 'dashboard' | 'master' | 'discipline' | 'bk' | 'teacherAdmin' | 'scan' | 'reports' | 'import' | 'settings';
+  externalActiveTab?: AdminTabType;
   externalMasterSubTab?: 'students' | 'teachers' | 'classes' | 'guardians' | 'subjects';
-  onTabChange?: (tab: 'dashboard' | 'master' | 'discipline' | 'bk' | 'teacherAdmin' | 'scan' | 'reports' | 'import' | 'settings', subTab?: 'students' | 'teachers' | 'classes' | 'guardians' | 'subjects') => void;
+  onTabChange?: (tab: AdminTabType, subTab?: 'students' | 'teachers' | 'classes' | 'guardians' | 'subjects') => void;
 }
 
 export const AdminDashboard: React.FC<AdminDashboardProps> = ({
@@ -51,7 +55,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   externalMasterSubTab,
   onTabChange
 }) => {
-  const [activeTab, setActiveTabState] = useState<'dashboard' | 'master' | 'discipline' | 'bk' | 'teacherAdmin' | 'scan' | 'reports' | 'import' | 'settings'>('dashboard');
+  const [activeTab, setActiveTabState] = useState<AdminTabType>('dashboard');
   const [masterSubTab, setMasterSubTabState] = useState<'students' | 'teachers' | 'classes' | 'guardians' | 'subjects'>('students');
 
   React.useEffect(() => {
@@ -62,7 +66,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     if (externalMasterSubTab) setMasterSubTabState(externalMasterSubTab);
   }, [externalMasterSubTab]);
 
-  const setActiveTab = (tab: 'dashboard' | 'master' | 'discipline' | 'bk' | 'teacherAdmin' | 'scan' | 'reports' | 'import' | 'settings') => {
+  const setActiveTab = (tab: AdminTabType) => {
     setActiveTabState(tab);
     if (onTabChange) onTabChange(tab);
   };
@@ -2389,6 +2393,29 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               classes={classes}
               attendanceRecords={attendanceRecords}
               bkNotes={bkNotes}
+              onRefreshData={onRefreshData}
+            />
+          )}
+
+          {/* TAB 4.6: MANAJEMEN PERSURATAN LAYANAN BK */}
+          {activeTab === 'letters' && (
+            <BKLetterManagementSection
+              user={{ id: 'admin-1', username: 'admin', name: 'Administrator / Guru BK', role: 'admin' }}
+              students={students}
+              classes={classes}
+              attendanceRecords={attendanceRecords}
+              bkNotes={bkNotes}
+              onRefreshData={onRefreshData}
+            />
+          )}
+
+          {/* TAB 4.7: FITUR MONITORING 40 HARI SISWA BK */}
+          {activeTab === 'monitoring40' && (
+            <BK40DayMonitoringSection
+              user={{ id: 'admin-1', username: 'admin', name: 'Administrator / Guru BK', role: 'admin' }}
+              classes={classes}
+              students={students}
+              attendanceRecords={attendanceRecords}
               onRefreshData={onRefreshData}
             />
           )}

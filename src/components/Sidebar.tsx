@@ -4,15 +4,17 @@ import { SchoolLogo } from './SchoolLogo';
 import {
   School, QrCode, FileSpreadsheet, Upload, Users, GraduationCap,
   ChevronDown, ChevronRight, PanelLeftClose, PanelLeftOpen, X, Shield,
-  Sparkles, CheckCircle2, UserCheck, LayoutDashboard, Heart, Settings, Clock, Database, Award, HeartHandshake, Building2, BookOpen, Mail
+  Sparkles, CheckCircle2, UserCheck, LayoutDashboard, Heart, Settings, Clock, Database, Award, HeartHandshake, Building2, BookOpen, Mail, ShieldAlert
 } from 'lucide-react';
+
+export type AppNavTab = 'dashboard' | 'master' | 'discipline' | 'bk' | 'letters' | 'monitoring40' | 'teacherAdmin' | 'waliMonitoring' | 'scan' | 'reports' | 'import' | 'settings';
 
 interface SidebarProps {
   isOpen: boolean;
   onToggle: () => void;
   user: User | null;
-  activeTab: 'dashboard' | 'master' | 'discipline' | 'bk' | 'letters' | 'teacherAdmin' | 'scan' | 'reports' | 'import' | 'settings';
-  onSelectTab: (tab: 'dashboard' | 'master' | 'discipline' | 'bk' | 'letters' | 'teacherAdmin' | 'scan' | 'reports' | 'import' | 'settings', subTab?: 'students' | 'teachers' | 'classes' | 'guardians' | 'subjects') => void;
+  activeTab: AppNavTab;
+  onSelectTab: (tab: AppNavTab, subTab?: 'students' | 'teachers' | 'classes' | 'guardians' | 'subjects') => void;
   masterSubTab?: 'students' | 'teachers' | 'classes' | 'guardians' | 'subjects';
 }
 
@@ -29,7 +31,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   if (!user) return null;
 
   const handleNavClick = (
-    tab: 'dashboard' | 'master' | 'discipline' | 'bk' | 'letters' | 'teacherAdmin' | 'scan' | 'reports' | 'import' | 'settings',
+    tab: AppNavTab,
     subTab?: 'students' | 'teachers' | 'classes' | 'guardians' | 'subjects'
   ) => {
     onSelectTab(tab, subTab);
@@ -204,6 +206,29 @@ export const Sidebar: React.FC<SidebarProps> = ({
             </button>
           )}
 
+          {/* FITUR WALI KELAS - KHUSUS GURU YANG MENJADI WALI KELAS */}
+          {user.role === 'guru' && (user.classId || user.assignedClassId) && (
+            <button
+              onClick={() => handleNavClick('waliMonitoring')}
+              className={`w-full flex items-center justify-between p-3 rounded-2xl text-xs font-bold transition-all cursor-pointer ${
+                activeTab === 'waliMonitoring'
+                  ? 'bg-rose-700 text-white shadow-md border-l-4 border-amber-400'
+                  : 'text-rose-200/90 hover:bg-rose-950/60 hover:text-white'
+              }`}
+              title="Monitoring Kehadiran Siswa Bermasalah (Wali Kelas) & Rujukan BK"
+            >
+              <div className="flex items-center gap-3 min-w-0">
+                <ShieldAlert className="w-5 h-5 text-amber-300 shrink-0" />
+                {isOpen && <span className="truncate">Monitoring Siswa Wali Kelas</span>}
+              </div>
+              {isOpen && (
+                <span className="text-[9px] bg-rose-500/30 text-rose-200 border border-rose-400/30 px-2 py-0.5 rounded-full font-extrabold uppercase">
+                  WALI KELAS
+                </span>
+              )}
+            </button>
+          )}
+
           {/* 1.8. LAYANAN BIMBINGAN KONSELING (BK) MENU - KHUSUS GURU BK & ADMIN */}
           {(user.role === 'bk' || user.role === 'admin') && (
             <button
@@ -245,6 +270,29 @@ export const Sidebar: React.FC<SidebarProps> = ({
               {isOpen && (
                 <span className="text-[9px] bg-amber-400/20 text-amber-300 border border-amber-400/30 px-2 py-0.5 rounded-full font-extrabold uppercase">
                   SURAT
+                </span>
+              )}
+            </button>
+          )}
+
+          {/* 1.8.6. FITUR MONITORING 40 HARI SISWA BK */}
+          {(user.role === 'bk' || user.role === 'admin') && (
+            <button
+              onClick={() => handleNavClick('monitoring40')}
+              className={`w-full flex items-center justify-between p-3 rounded-2xl text-xs font-bold transition-all cursor-pointer ${
+                activeTab === 'monitoring40'
+                  ? 'bg-emerald-800/90 text-white shadow-md border-l-4 border-amber-400'
+                  : 'text-emerald-200/90 hover:bg-emerald-900/60 hover:text-white'
+              }`}
+              title="Monitoring 40 Hari Siswa Rujukan Wali Kelas"
+            >
+              <div className="flex items-center gap-3 min-w-0">
+                <Clock className="w-5 h-5 text-teal-300 shrink-0" />
+                {isOpen && <span className="truncate">Monitoring 40 Hari BK</span>}
+              </div>
+              {isOpen && (
+                <span className="text-[9px] bg-teal-500/30 text-teal-200 border border-teal-400/30 px-2 py-0.5 rounded-full font-extrabold uppercase">
+                  40 HARI
                 </span>
               )}
             </button>

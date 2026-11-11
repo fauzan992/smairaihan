@@ -172,19 +172,13 @@ classesDB = initialSynced.classes;
 studentsDB = initialSynced.students;
 teachersDB = initialSynced.teachers;
 
-// Helper to clean attendance records belonging to non-existent students (orphans / dummy)
+// Helper to clean attendance records: keep all records that have student information
 const cleanOrphanAttendance = () => {
-  if (studentsDB && studentsDB.length > 0) {
-    const validNisns = new Set(studentsDB.map(s => String(s.nisn || '').trim()));
-    const validIds = new Set(studentsDB.map(s => String(s.id || '').trim()));
-    const validNames = new Set(studentsDB.map(s => (s.name || '').trim().toLowerCase()));
-    attendanceDB = attendanceDB.filter(a =>
-      (a.nisn && validNisns.has(String(a.nisn).trim())) ||
-      (a.studentId && validIds.has(String(a.studentId).trim())) ||
-      (a.studentName && validNames.has(a.studentName.trim().toLowerCase())) ||
-      (a.studentName && a.studentName.trim().length > 0)
-    );
-  }
+  attendanceDB = attendanceDB.filter(a => Boolean(
+    (a.nisn && String(a.nisn).trim()) ||
+    (a.studentId && String(a.studentId).trim()) ||
+    (a.studentName && String(a.studentName).trim())
+  ));
 };
 
 cleanOrphanAttendance();
@@ -277,6 +271,28 @@ async function startServer() {
     const currentHHMM = timeStr.substring(0, 5);
     return currentHHMM < schoolSettingsDB.jamPulang;
   };
+
+  // ==================== MIDNIGHT 12 MALAM AUTO-RESET SCHEDULER (00:00:00 WIB) ====================
+  let lastCheckedDate = getTodayStr();
+
+  const runMidnightRolloverCheck = () => {
+    try {
+      const currentDate = getTodayStr();
+      if (currentDate !== lastCheckedDate) {
+        console.log(`[Auto-Reset 12 Malam WIB] Tanggal berganti: ${lastCheckedDate} -> ${currentDate}. Pencatatan kehadiran harian di-reset untuk hari baru.`);
+        // Clear live scan transient write locks
+        recentLocalAttendanceWrites.clear();
+        lastCheckedDate = currentDate;
+        // Persist clean backup so historical data is safely stored while today starts fresh
+        persistData();
+      }
+    } catch (e) {
+      console.error('[Auto-Reset 12 Malam WIB Error]:', e);
+    }
+  };
+
+  // Run midnight check every 15 seconds to ensure instant rollover at 00:00:00 WIB
+  setInterval(runMidnightRolloverCheck, 15000);
 
   // ==================== API ROUTES ====================
 
@@ -1483,23 +1499,48 @@ async function startServer() {
       return res.status(400).json({ error: 'Kode QR Code / NISN wajib diisi.' });
     }
 
-    const cleanNisn = String(nisn).trim();
-    let student = studentsDB.find(s => String(s.nisn || '').trim() === cleanNisn);
+    const rawNisn = String(nisn).trim();
+    // Sanitize NISN: strip whitespace, newlines, carriage returns, quotes
+    let cleanNisn = rawNisn.replace(/[\r\n"']/g, '').trim();
+    if (cleanNisn.toLowerCase().startsWith('nisn:')) {
+      cleanNisn = cleanNisn.slice(5).trim();
+    } else if (cleanNisn.toLowerCase().startsWith('nisn-')) {
+      cleanNisn = cleanNisn.slice(5).trim();
+    }
+    const digitsOnly = cleanNisn.replace(/\D/g, '');
 
-    // Fallback: check local backup or clientStudent if server memory has not synced yet
+    // Robust student lookup: by exact nisn, digits-only, without leading zeroes, or by id
+    let student = studentsDB.find(s => {
+      const sNisn = String(s.nisn || '').trim();
+      const sDigits = sNisn.replace(/\D/g, '');
+      if (sNisn === cleanNisn || s.id === cleanNisn) return true;
+      if (digitsOnly && sDigits && digitsOnly === sDigits) return true;
+      if (digitsOnly && sDigits && digitsOnly.replace(/^0+/, '') === sDigits.replace(/^0+/, '')) return true;
+      return false;
+    });
+
+    // Fallback 1: check local backup
     if (!student) {
       const backup = readLocalDBBackup();
       if (backup && Array.isArray(backup.students)) {
-        student = backup.students.find(s => String(s.nisn || '').trim() === cleanNisn);
-        if (student && !studentsDB.some(s => String(s.nisn || '').trim() === cleanNisn)) {
+        student = backup.students.find(s => {
+          const sNisn = String(s.nisn || '').trim();
+          const sDigits = sNisn.replace(/\D/g, '');
+          if (sNisn === cleanNisn || s.id === cleanNisn) return true;
+          if (digitsOnly && sDigits && digitsOnly === sDigits) return true;
+          return false;
+        });
+        if (student && !studentsDB.some(s => s.id === student?.id)) {
           studentsDB.push(student);
         }
       }
     }
+
+    // Fallback 2: client student data
     if (!student && clientStudent && clientStudent.name) {
       student = {
-        id: clientStudent.id || `std-${cleanNisn}`,
-        nisn: cleanNisn,
+        id: clientStudent.id || `std-${cleanNisn || Date.now()}`,
+        nisn: cleanNisn || clientStudent.nisn || `NISN-${Date.now()}`,
         name: String(clientStudent.name).trim(),
         gender: clientStudent.gender || 'L',
         classId: clientStudent.classId || 'cls-1',
@@ -1507,10 +1548,11 @@ async function startServer() {
         parentName: clientStudent.parentName || 'Wali Murid',
         parentPhone: clientStudent.parentPhone || '-'
       };
+      studentsDB.push(student);
     }
 
     if (!student) {
-      return res.status(404).json({ error: `NISN "${nisn}" tidak terdaftar di sistem SMA Islam Ra'iyatul Husnan!` });
+      return res.status(404).json({ error: `NISN "${cleanNisn || nisn}" tidak terdaftar di database siswa sekolah.` });
     }
 
     const todayStr = getTodayStr();
@@ -1525,8 +1567,12 @@ async function startServer() {
       }
     }
 
-    const canonicalId = `att-${todayStr}-${cleanNisn}`;
-    const existingIndex = attendanceDB.findIndex(a => String(a.nisn || '').trim() === cleanNisn && a.date === todayStr);
+    const finalNisn = student.nisn || cleanNisn;
+    const canonicalId = `att-${todayStr}-${finalNisn}`;
+    const existingIndex = attendanceDB.findIndex(a => {
+      const aNisn = String(a.nisn || '').trim();
+      return (aNisn === finalNisn || (digitsOnly && aNisn.replace(/\D/g, '') === digitsOnly) || a.studentId === student?.id) && a.date === todayStr;
+    });
 
     let record: AttendanceRecord;
     if (existingIndex !== -1) {
@@ -1535,7 +1581,7 @@ async function startServer() {
         ...prevRec,
         id: canonicalId,
         studentId: student.id || prevRec.studentId,
-        nisn: cleanNisn,
+        nisn: finalNisn,
         studentName: student.name || prevRec.studentName,
         classId: student.classId || prevRec.classId,
         className: student.className || prevRec.className,
@@ -1548,13 +1594,16 @@ async function startServer() {
       // Remove any duplicates for same date + nisn and put updated record at top
       attendanceDB = [
         record,
-        ...attendanceDB.filter(a => !(String(a.nisn || '').trim() === cleanNisn && a.date === todayStr))
+        ...attendanceDB.filter(a => !(
+          (String(a.nisn || '').trim() === finalNisn || a.studentId === student?.id) &&
+          a.date === todayStr
+        ))
       ];
     } else {
       record = {
         id: canonicalId,
         studentId: student.id,
-        nisn: cleanNisn,
+        nisn: finalNisn,
         studentName: student.name,
         classId: student.classId,
         className: student.className,
@@ -1568,7 +1617,7 @@ async function startServer() {
       attendanceDB.unshift(record);
     }
 
-    recentLocalAttendanceWrites.set(`${todayStr}_${cleanNisn}`, {
+    recentLocalAttendanceWrites.set(`${todayStr}_${finalNisn}`, {
       record,
       updatedAt: Date.now()
     });
@@ -1587,6 +1636,22 @@ async function startServer() {
       record,
       student,
       message: `Presensi ${student.name} (${student.className}) berhasil dicatat sebagai "${status}" pada pukul ${timeStr} WIB.`
+    });
+  });
+
+  // Explicit Reset Daily Attendance (Reset Pencatatan Kehadiran Hari Ini / 12 Malam)
+  app.post('/api/attendance/reset-daily', (req, res) => {
+    const todayStr = getTodayStr();
+    const prevCount = attendanceDB.filter(a => a.date === todayStr).length;
+    // Keep all historical attendance from other dates, clear only today's records
+    attendanceDB = attendanceDB.filter(a => a.date !== todayStr);
+    recentLocalAttendanceWrites.clear();
+    persistData();
+    res.json({
+      success: true,
+      todayDate: todayStr,
+      clearedCount: prevCount,
+      message: `Pencatatan presensi hari ini (${todayStr}) berhasil direset. Seluruh siswa (${studentsDB.length} siswa) kembali dalam daftar belum absen.`
     });
   });
 

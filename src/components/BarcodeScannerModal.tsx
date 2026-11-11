@@ -53,6 +53,7 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
   
   // Track students who have been scanned today to prevent duplicate scans
   const [scannedMap, setScannedMap] = useState<Map<string, { studentName: string; className: string; status: string; time: string }>>(new Map());
+  const [duplicatePendingStudent, setDuplicatePendingStudent] = useState<{ nisn: string; studentName: string; className: string } | null>(null);
   
   const [scanResult, setScanResult] = useState<{
     studentName: string;
@@ -154,23 +155,26 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
     }
   };
 
-  // Load initial today attendance to populate duplicate prevention map
+  // Load initial today attendance & setup midnight 12 AM auto-reset watcher
   useEffect(() => {
     let isMounted = true;
-    const todayStr = getTodayWibDate();
+    let activeWibDate = getTodayWibDate();
 
     async function loadTodayAttendance() {
       try {
-        const res = await apiService.getAttendance({ startDate: todayStr, endDate: todayStr });
+        const res = await apiService.getAttendance({ startDate: activeWibDate, endDate: activeWibDate });
         if (isMounted && res.records) {
           const map = new Map<string, { studentName: string; className: string; status: string; time: string }>();
           res.records.forEach((r: AttendanceRecord) => {
-            map.set(r.nisn.trim(), {
-              studentName: r.studentName,
-              className: r.className,
-              status: r.status,
-              time: r.time
-            });
+            const rNisn = (r.nisn || '').trim();
+            if (rNisn) {
+              map.set(rNisn, {
+                studentName: r.studentName,
+                className: r.className,
+                status: r.status,
+                time: r.time
+              });
+            }
           });
           setScannedMap(map);
           setTotalScannedCount(map.size);
@@ -182,8 +186,57 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
 
     loadTodayAttendance();
 
+    // 15s midnight rollover watcher: reset map instantly when day rolls over at 00:00:00 WIB
+    const midnightInterval = setInterval(() => {
+      const currentWib = getTodayWibDate();
+      if (currentWib !== activeWibDate) {
+        activeWibDate = currentWib;
+        setScannedMap(new Map());
+        setTotalScannedCount(0);
+        setScanResult(null);
+        setWarningMsg(null);
+        setDuplicatePendingStudent(null);
+        loadTodayAttendance();
+      }
+    }, 15000);
+
+    // Listen to custom events
+    const handleDailyReset = () => {
+      setScannedMap(new Map());
+      setTotalScannedCount(0);
+      setScanResult(null);
+      setWarningMsg(null);
+      setDuplicatePendingStudent(null);
+    };
+
+    const handleAttendanceUpdated = (e: any) => {
+      if (e?.detail) {
+        const rec = e.detail;
+        const cleanNisn = String(rec.nisn || '').trim();
+        if (cleanNisn) {
+          setScannedMap(prev => {
+            const next = new Map(prev);
+            next.set(cleanNisn, {
+              studentName: rec.studentName,
+              className: rec.className,
+              status: rec.status,
+              time: rec.time
+            });
+            setTotalScannedCount(next.size);
+            return next;
+          });
+        }
+      }
+    };
+
+    window.addEventListener('app:daily-reset', handleDailyReset);
+    window.addEventListener('app:attendance-updated', handleAttendanceUpdated);
+
     return () => {
       isMounted = false;
+      clearInterval(midnightInterval);
+      window.removeEventListener('app:daily-reset', handleDailyReset);
+      window.removeEventListener('app:attendance-updated', handleAttendanceUpdated);
     };
   }, []);
 
@@ -194,34 +247,64 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
     targetStudent?: Student
   ) => {
     if (!code || isProcessingRef.current) return;
-    const cleanNisn = String(code).trim();
+
+    // Robust sanitization of scanned barcode/QR payload
+    let rawStr = String(code || '').trim();
+    rawStr = rawStr.replace(/^["']|["']$/g, '').trim();
+    if (rawStr.startsWith('{') && rawStr.endsWith('}')) {
+      try {
+        const obj = JSON.parse(rawStr);
+        if (obj.nisn) rawStr = String(obj.nisn).trim();
+        else if (obj.id) rawStr = String(obj.id).trim();
+      } catch {}
+    }
+    if (rawStr.includes('/')) {
+      const parts = rawStr.split('/');
+      const last = parts[parts.length - 1];
+      if (last) rawStr = last.trim();
+    }
+    rawStr = rawStr.replace(/^(NISN|NIS|ID)\s*[:=-]\s*/i, '').trim();
+    const digitMatch = rawStr.match(/\d{6,14}/);
+    const cleanNisn = digitMatch ? digitMatch[0] : rawStr.replace(/[\r\n\t]/g, '').trim();
+
     if (cleanNisn.length < 3) return;
 
     const statusToUse = overrideStatus || selectedStatus;
     const now = Date.now();
 
-    // 1. Debounce same barcode scanned within 2.5 seconds to prevent camera rapid firing (only for non-manual camera/USB scans)
+    // 1. Debounce same barcode scanned within 1.5 seconds to prevent camera rapid re-firing
     if (
       !isManualAction &&
       lastScannedCodeRef.current &&
       lastScannedCodeRef.current.code === cleanNisn &&
-      now - lastScannedCodeRef.current.timestamp < 2500
+      now - lastScannedCodeRef.current.timestamp < 1500
     ) {
       return;
     }
     lastScannedCodeRef.current = { code: cleanNisn, timestamp: now };
 
-    // 2. CHECK DUPLICATE SCAN: Only block automatic camera/USB scan if student already recorded today.
-    // In Manual Mode (isManualAction === true), allow recording or updating the student's status!
+    // 2. CHECK DUPLICATE SCAN:
+    // Only block if student already recorded with the EXACT same status today.
+    // If status changed (e.g. was Alpa/Izin and now Hadir), or in manual action, allow updating!
     const existing = scannedMap.get(cleanNisn);
-    if (existing && !isManualAction) {
+    if (existing && !isManualAction && existing.status === statusToUse) {
       playBeepWarning();
-      setWarningMsg(`SCAN GANDA DICEGAH: Siswa "${existing.studentName}" (${existing.className}) dengan NISN ${cleanNisn} SUDAH TERRECORD hari ini pada pukul ${existing.time} WIB.`);
+      setDuplicatePendingStudent({
+        nisn: cleanNisn,
+        studentName: existing.studentName,
+        className: existing.className
+      });
+      setWarningMsg(`SCAN GANDA DICEGAH: Siswa "${existing.studentName}" (${existing.className}) dengan NISN ${cleanNisn} SUDAH TERRECORD hari ini pada pukul ${existing.time} WIB dengan status [${existing.status}].`);
       setErrorMsg(null);
       return;
     }
 
-    const matchedStudent = targetStudent || effectiveStudents.find(s => String(s.nisn || '').trim() === cleanNisn);
+    const matchedStudent = targetStudent || effectiveStudents.find(s => {
+      const sNisn = String(s.nisn || '').trim();
+      return sNisn === cleanNisn ||
+        (cleanNisn.length >= 6 && sNisn.includes(cleanNisn)) ||
+        sNisn.replace(/^0+/, '') === cleanNisn.replace(/^0+/, '');
+    });
 
     // 3. Process scan / manual attendance via API
     isProcessingRef.current = true;
@@ -930,8 +1013,41 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
               Peringatan - Scan Ganda Dicegah
             </span>
             <p className="text-xs mt-0.5 font-medium leading-relaxed">{warningMsg}</p>
+            {duplicatePendingStudent && (
+              <div className="mt-2.5 flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const studentToSave = duplicatePendingStudent;
+                    setDuplicatePendingStudent(null);
+                    setWarningMsg(null);
+                    handleProcessNisn(studentToSave.nisn, selectedStatus, true);
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-amber-400 hover:bg-amber-300 text-slate-950 font-black rounded-lg text-xs cursor-pointer shadow-xs active:scale-95 transition-all"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  <span>Perbarui Status ({selectedStatus}) / Tetap Simpan</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDuplicatePendingStudent(null);
+                    setWarningMsg(null);
+                  }}
+                  className="px-2.5 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold rounded-lg text-xs cursor-pointer"
+                >
+                  Abaikan
+                </button>
+              </div>
+            )}
           </div>
-          <button onClick={() => setWarningMsg(null)} className="text-amber-400 hover:text-amber-200">
+          <button
+            onClick={() => {
+              setWarningMsg(null);
+              setDuplicatePendingStudent(null);
+            }}
+            className="text-amber-400 hover:text-amber-200 p-1"
+          >
             <X className="w-4 h-4" />
           </button>
         </div>
