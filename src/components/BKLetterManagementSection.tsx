@@ -83,7 +83,7 @@ export const BKLetterManagementSection: React.FC<BKLetterManagementSectionProps>
   const [letterNumber, setLetterNumber] = useState('');
   const [letterDate, setLetterDate] = useState(() => new Date().toISOString().split('T')[0]);
   const [parentName, setParentName] = useState('');
-  const [counselorName, setCounselorName] = useState(user?.name || 'Ibu Rahmawati, S.Psi');
+  const [counselorName, setCounselorName] = useState(user?.name || 'Guru BK');
   
   // 1. Panggilan Ortu Fields
   const [meetingDate, setMeetingDate] = useState(() => {
@@ -309,7 +309,7 @@ export const BKLetterManagementSection: React.FC<BKLetterManagementSectionProps>
     setLetterNumber(letter.letterNumber);
     setLetterDate(letter.date);
     setParentName(letter.parentName || '');
-    setCounselorName(letter.counselorName || user?.name || 'Ibu Rahmawati, S.Psi');
+    setCounselorName(letter.counselorName || user?.name || 'Guru BK');
 
     if (letter.type === 'panggilan_ortu') {
       if (letter.meetingDate) setMeetingDate(letter.meetingDate);

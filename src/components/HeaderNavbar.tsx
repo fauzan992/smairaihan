@@ -180,7 +180,7 @@ export const HeaderNavbar: React.FC<HeaderNavbarProps> = ({
           <button
             onClick={onResetData}
             className="p-2 text-emerald-300 hover:text-white hover:bg-emerald-800/80 rounded-xl text-xs transition-colors border border-emerald-800"
-            title="Reset Data Demo ke Kondisi Awal"
+            title="Sinkronkan Ulang Data dari Database"
           >
             <RotateCcw className="w-4 h-4" />
           </button>

@@ -103,7 +103,7 @@ export default function App() {
   };
 
   const handleResetData = async () => {
-    if (confirm("Reset seluruh data demo SMA Islam Ra'iyatul Husnan ke kondisi awal?")) {
+    if (confirm("Sinkronkan ulang seluruh data sekolah dari database?")) {
       await apiService.resetData();
       await loadAppData(true);
     }

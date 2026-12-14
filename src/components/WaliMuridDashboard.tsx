@@ -102,10 +102,10 @@ export const WaliMuridDashboard: React.FC<WaliMuridDashboardProps> = ({
     (user.childName && s.name.trim().toLowerCase() === user.childName.trim().toLowerCase()) ||
     (s.id === user.id)
   ) || {
-    id: 'std-1',
-    nisn: childTargetNisn || '0061234501',
+    id: user.id || '',
+    nisn: childTargetNisn || '',
     name: user.childName || (user.name ? user.name.replace(/^Wali\s+(dari\s+)?/i, '') : 'Siswa'),
-    className: user.className || 'X MIPA 1',
+    className: user.className || '-',
     parentName: user.name,
     parentPhone: '-',
     gender: 'L' as 'L'

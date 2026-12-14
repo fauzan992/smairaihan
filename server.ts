@@ -31,84 +31,23 @@ import {
   decodeStudentFromSupabaseRow,
   SUPABASE_SQL_SCHEMA
 } from './src/services/supabaseService';
-import { syncClassesAndStudentsData, findMatchingClass, inferGradeLevel, normalizeGradeLevel } from './src/utils/dataSync';
+import { syncClassesAndStudentsData, findMatchingClass, inferGradeLevel, normalizeGradeLevel, isMockDemoStudent, isMockDemoAttendanceRecord, MOCK_DEMO_BK_NOTE_IDS, MOCK_DEMO_BK_LETTER_IDS, MOCK_DEMO_WALI_REFERRAL_IDS, MOCK_DEMO_BK_40_IDS } from './src/utils/dataSync';
 import { normalizeDateToYMD, isStudentNameMatch, isStudentBirthDateMatch } from './src/utils/studentAuthHelper';
 
+const bootSupabaseCfg = loadSupabaseConfig();
+const hasBootSupabase = Boolean(bootSupabaseCfg.url && bootSupabaseCfg.anonKey);
+const savedBackup = readLocalDBBackup();
+const useEmptyRealStoreInit = Boolean(savedBackup || hasBootSupabase);
+
 // In-memory data store for the application
-let classesDB: ClassRoom[] = [...INITIAL_CLASSES];
-let teachersDB: Teacher[] = [...INITIAL_TEACHERS];
-let studentsDB: Student[] = [...INITIAL_STUDENTS];
-let attendanceDB: AttendanceRecord[] = generateInitialAttendance();
-let bkNotesDB: BKNote[] = [...INITIAL_BK_NOTES];
-let waliReferralsDB: WaliKelasReferral[] = [...INITIAL_WALI_REFERRALS];
-let bk40DayMonitoringDB: BK40DayMonitoring[] = [...INITIAL_BK_40_MONITORING];
-let bkLettersDB: BKLetterRecord[] = [
-  {
-    id: 'ltr-1',
-    type: 'panggilan_ortu',
-    letterNumber: '421.3/BK-SMA-RH/042/2026',
-    date: '2026-08-04',
-    studentId: 'std-9',
-    studentName: 'Rizky Al-Fatih',
-    nisn: '0061234509',
-    className: 'X MIPA 2',
-    parentName: 'H. Subhan',
-    parentPhone: '081234567898',
-    counselorName: 'Ibu Rahmawati, S.Psi',
-    meetingDate: '2026-08-07',
-    meetingTime: '09:00 WIB',
-    venue: 'Ruang Bimbingan & Konseling (BK) SMA Islam Ra\'iyatul Husnan',
-    reason: 'Musyawarah dan koordinasi penanganan ketidakhadiran (Alpa) siswa selama 3 hari berturut-turut.',
-    spLevel: 'SP-1',
-    status: 'Diterbitkan',
-    createdAt: '2026-08-04T08:00:00Z'
-  },
-  {
-    id: 'ltr-2',
-    type: 'pernyataan_siswa',
-    letterNumber: '421.3/SP-SISWA/BK-RH/018/2026',
-    date: '2026-08-05',
-    studentId: 'std-5',
-    studentName: 'Bilal Ramadhan',
-    nisn: '0061234505',
-    className: 'X MIPA 1',
-    parentName: 'H. Mubarok',
-    parentPhone: '081234567894',
-    counselorName: 'Ibu Rahmawati, S.Psi',
-    spLevel: 'SP-1',
-    reason: 'Sering terlambat dan tidak masuk tanpa keterangan pada jam pertama pelajaran.',
-    statementPoints: [
-      'Berjanji akan hadir tepat waktu sebelum bel masuk sekolah pukul 07.00 WIB.',
-      'Tidak akan mengulangi tindakan alpa atau membolos selama kegiatan KBM berlangsung.',
-      'Bersedia mematuhi seluruh tata tertib SMA Islam Ra\'iyatul Husnan tanpa terkecuali.',
-      'Apabila melanggar kembali, siap menerima sanksi tegas hingga pemanggilan orang tua dan skorsing.'
-    ],
-    sanctionCommitment: 'Bersedia menerima sanksi tegas sesuai aturan yayasan dan sekolah apabila melanggar isi perjanjian ini.',
-    status: 'Selesai',
-    createdAt: '2026-08-05T09:30:00Z'
-  },
-  {
-    id: 'ltr-3',
-    type: 'pemberitahuan_yayasan',
-    letterNumber: '421.3/BK-YAYASAN/009/2026',
-    date: '2026-08-06',
-    studentId: 'std-9',
-    studentName: 'Rizky Al-Fatih',
-    nisn: '0061234509',
-    className: 'X MIPA 2',
-    counselorName: 'Ibu Rahmawati, S.Psi',
-    spLevel: 'SP-2',
-    foundationNotificationDetails: {
-      yayasanName: 'Yayasan Ra\'iyatul Husnan',
-      violationsSummary: 'Akumulasi ketidakhadiran alpa lebih dari 5 hari serta pengabaian teguran tata tertib santri/sekolah.',
-      actionsTakenSummary: 'Telah dilakukan konseling individual ke-1, pemanggilan orang tua ke-1, dan penandatanganan surat pernyataan.',
-      recommendedSanction: 'Mohon arahan dan persetujuan pengurus Yayasan untuk pembinaan khusus pesantren dan pembatasan izin keluar.',
-      notesToBoard: 'Diteruskan kepada Ketua Yayasan Ra\'iyatul Husnan dan Komite Sekolah untuk menjadi pertimbangan bersama.'
-    },
-    status: 'Menunggu Tanggapan Yayasan',
-    createdAt: '2026-08-06T10:00:00Z'
-  }
-];
+let classesDB: ClassRoom[] = useEmptyRealStoreInit ? [] : [...INITIAL_CLASSES];
+let teachersDB: Teacher[] = useEmptyRealStoreInit ? [] : [...INITIAL_TEACHERS];
+let studentsDB: Student[] = useEmptyRealStoreInit ? [] : [...INITIAL_STUDENTS];
+let attendanceDB: AttendanceRecord[] = useEmptyRealStoreInit ? [] : generateInitialAttendance();
+let bkNotesDB: BKNote[] = useEmptyRealStoreInit ? [] : [...INITIAL_BK_NOTES];
+let waliReferralsDB: WaliKelasReferral[] = useEmptyRealStoreInit ? [] : [...INITIAL_WALI_REFERRALS];
+let bk40DayMonitoringDB: BK40DayMonitoring[] = useEmptyRealStoreInit ? [] : [...INITIAL_BK_40_MONITORING];
+let bkLettersDB: BKLetterRecord[] = [];
 let schoolSettingsDB: SchoolSettings = {
   namaSekolah: "SMA ISLAM RA'IYATUL HUSNAN",
   subNamaSekolah: "WRINGIN BONDOWOSO",
@@ -147,13 +86,33 @@ let schoolSettingsDB: SchoolSettings = {
 const recentLocalAttendanceWrites = new Map<string, { record: AttendanceRecord; updatedAt: number }>();
 
 // Load local persistent backup if exists
-const savedBackup = readLocalDBBackup();
 if (savedBackup) {
-  if (savedBackup.classes && savedBackup.classes.length > 0) classesDB = savedBackup.classes;
-  if (savedBackup.teachers && savedBackup.teachers.length > 0) teachersDB = savedBackup.teachers;
-  if (savedBackup.students && savedBackup.students.length > 0) studentsDB = savedBackup.students;
-  if (savedBackup.attendance && savedBackup.attendance.length > 0) attendanceDB = savedBackup.attendance;
-  if (savedBackup.bkNotes && savedBackup.bkNotes.length > 0) bkNotesDB = savedBackup.bkNotes;
+  if (Array.isArray(savedBackup.classes)) classesDB = savedBackup.classes;
+  if (Array.isArray(savedBackup.teachers)) teachersDB = savedBackup.teachers;
+  if (Array.isArray(savedBackup.students)) {
+    const hasRealSt = savedBackup.students.some(s => !isMockDemoStudent(s));
+    studentsDB = hasRealSt
+      ? savedBackup.students.filter(s => !isMockDemoStudent(s))
+      : savedBackup.students;
+  }
+  if (Array.isArray(savedBackup.attendance)) {
+    const hasRealSt = studentsDB.some(s => !isMockDemoStudent(s));
+    attendanceDB = (hasRealSt || hasBootSupabase)
+      ? savedBackup.attendance.filter(a => !isMockDemoAttendanceRecord(a))
+      : savedBackup.attendance;
+  }
+  if (Array.isArray(savedBackup.bkNotes)) {
+    bkNotesDB = savedBackup.bkNotes.filter(n => !MOCK_DEMO_BK_NOTE_IDS.has(n.id));
+  }
+  if (Array.isArray(savedBackup.bkLetters)) {
+    bkLettersDB = savedBackup.bkLetters.filter(l => !MOCK_DEMO_BK_LETTER_IDS.has(l.id));
+  }
+  if (Array.isArray(savedBackup.waliReferrals)) {
+    waliReferralsDB = savedBackup.waliReferrals.filter(r => !MOCK_DEMO_WALI_REFERRAL_IDS.has(r.id));
+  }
+  if (Array.isArray(savedBackup.bk40DayMonitoring)) {
+    bk40DayMonitoringDB = savedBackup.bk40DayMonitoring.filter(m => !MOCK_DEMO_BK_40_IDS.has(m.id));
+  }
   if (savedBackup.settings) {
     schoolSettingsDB = {
       ...schoolSettingsDB,
@@ -167,22 +126,6 @@ if (savedBackup) {
       schoolSettingsDB.nipKepalaSekolah = "";
     }
   }
-}
-
-const bootSupabaseCfg = loadSupabaseConfig();
-const hasBootSupabase = Boolean(bootSupabaseCfg.url && bootSupabaseCfg.anonKey);
-
-if (!savedBackup && hasBootSupabase) {
-  // Never seed demo classes/teachers/students in memory on cold-start when Supabase is configured;
-  // ensureServerHydrated() will load the authoritative cloud data before handling requests.
-  classesDB = [];
-  teachersDB = [];
-  studentsDB = [];
-  attendanceDB = [];
-  bkNotesDB = [];
-  waliReferralsDB = [];
-  bk40DayMonitoringDB = [];
-  bkLettersDB = [];
 }
 
 // Track hydration and recent mutations so mock seed data NEVER overwrites Supabase or fresh edits
@@ -199,18 +142,32 @@ teachersDB = initialSynced.teachers;
 
 // Helper to clean attendance records: keep all records that have student information
 const cleanOrphanAttendance = () => {
-  attendanceDB = attendanceDB.filter(a => Boolean(
-    (a.nisn && String(a.nisn).trim()) ||
-    (a.studentId && String(a.studentId).trim()) ||
-    (a.studentName && String(a.studentName).trim())
-  ));
+  const hasRealSt = studentsDB.some(s => !isMockDemoStudent(s));
+  attendanceDB = attendanceDB.filter(a => {
+    if ((hasRealSt || hasBootSupabase) && isMockDemoAttendanceRecord(a)) return false;
+    return Boolean(
+      (a.nisn && String(a.nisn).trim()) ||
+      (a.studentId && String(a.studentId).trim()) ||
+      (a.studentName && String(a.studentName).trim())
+    );
+  });
 };
 
 cleanOrphanAttendance();
 
 if (!savedBackup && !hasBootSupabase) {
   // Only persist initial mock data locally when Supabase is NOT configured
-  saveLocalDBBackup({ classes: classesDB, teachers: teachersDB, students: studentsDB, attendance: attendanceDB, bkNotes: bkNotesDB, settings: schoolSettingsDB });
+  saveLocalDBBackup({
+    classes: classesDB,
+    teachers: teachersDB,
+    students: studentsDB,
+    attendance: attendanceDB,
+    bkNotes: bkNotesDB,
+    bkLetters: bkLettersDB,
+    waliReferrals: waliReferralsDB,
+    bk40DayMonitoring: bk40DayMonitoringDB,
+    settings: schoolSettingsDB
+  });
 }
 
 const ensureServerHydrated = async (force = false) => {
@@ -231,6 +188,7 @@ const ensureServerHydrated = async (force = false) => {
           classesDB = synced.classes;
           studentsDB = synced.students;
           teachersDB = synced.teachers;
+          cleanOrphanAttendance();
           hasHydratedFromCloudOrBackup = true;
           lastCloudMasterPullAt = Date.now();
           console.log(`[Supabase Hydrate] Loaded ${studentsDB.length} students, ${classesDB.length} classes, ${teachersDB.length} teachers from Supabase.`);
@@ -261,7 +219,17 @@ const persistData = (_skipSupabasePush = false) => {
     return;
   }
 
-  saveLocalDBBackup({ classes: classesDB, teachers: teachersDB, students: studentsDB, attendance: attendanceDB, bkNotes: bkNotesDB, settings: schoolSettingsDB });
+  saveLocalDBBackup({
+    classes: classesDB,
+    teachers: teachersDB,
+    students: studentsDB,
+    attendance: attendanceDB,
+    bkNotes: bkNotesDB,
+    bkLetters: bkLettersDB,
+    waliReferrals: waliReferralsDB,
+    bk40DayMonitoring: bk40DayMonitoringDB,
+    settings: schoolSettingsDB
+  });
 };
 
 const app = express();
@@ -576,13 +544,13 @@ async function startServer() {
       }
     }
 
-    if (teachersDB.length === 0 && (lowerUname === 'bk' || lowerUname === 'rahma') && (trimmedPassword === 'bk123' || trimmedPassword === 'guru123' || trimmedPassword === 'admin123' || trimmedPassword === '123')) {
+    if (!hasBootSupabase && teachersDB.length === 0 && (lowerUname === 'bk' || lowerUname === 'rahma') && (trimmedPassword === 'bk123' || trimmedPassword === 'guru123' || trimmedPassword === 'admin123' || trimmedPassword === '123')) {
       const defaultBkUser: User = {
         id: 'tch-bk',
         username: 'rahma',
-        name: 'Ibu Rahmawati, S.Psi',
+        name: 'Guru BK',
         role: 'bk',
-        nip: '199105152016022005'
+        nip: ''
       };
       return res.json({ success: true, user: defaultBkUser });
     }
@@ -1336,7 +1304,7 @@ async function startServer() {
       className: student ? student.className : (req.body.className || '-'),
       date: date || new Date().toISOString().split('T')[0],
       time: new Date().toTimeString().split(' ')[0].substring(0, 5),
-      counselorName: counselorName || 'Ibu Rahmawati, S.Psi (Guru BK)',
+      counselorName: counselorName || 'Guru BK',
       category: category || 'Konseling Individual',
       statusResiko: statusResiko || 'Sedang',
       note: note || '',
@@ -1410,6 +1378,7 @@ async function startServer() {
       const idx = bkLettersDB.findIndex(l => l.id === letterData.id);
       if (idx !== -1) {
         bkLettersDB[idx] = { ...bkLettersDB[idx], ...letterData };
+        persistData(true);
         return res.json({ success: true, letter: bkLettersDB[idx], message: 'Surat berhasil diperbarui!' });
       }
     }
@@ -1425,7 +1394,7 @@ async function startServer() {
       className: letterData.className || '',
       parentName: letterData.parentName || 'Orang Tua / Wali',
       parentPhone: letterData.parentPhone || '',
-      counselorName: letterData.counselorName || 'Ibu Rahmawati, S.Psi',
+      counselorName: letterData.counselorName || 'Guru BK',
       meetingDate: letterData.meetingDate,
       meetingTime: letterData.meetingTime,
       venue: letterData.venue,
@@ -1439,6 +1408,7 @@ async function startServer() {
     };
 
     bkLettersDB.unshift(newLetter);
+    persistData(true);
     res.json({ success: true, letter: newLetter, message: 'Surat resmi BK berhasil disimpan ke arsip!' });
   });
 
@@ -1449,6 +1419,7 @@ async function startServer() {
     if (bkLettersDB.length === initialLen) {
       return res.status(404).json({ error: 'Surat tidak ditemukan.' });
     }
+    persistData(true);
     res.json({ success: true, message: 'Surat berhasil dihapus dari arsip!' });
   });
 
@@ -1564,7 +1535,7 @@ async function startServer() {
       className: data.className || '',
       waliKelasId: data.waliKelasId,
       waliKelasName: data.waliKelasName || 'Wali Kelas',
-      counselorName: data.counselorName || 'Ibu Rahmawati, S.Psi',
+      counselorName: data.counselorName || 'Guru BK',
       startDate,
       endDate,
       totalDays: 40,
@@ -1580,7 +1551,7 @@ async function startServer() {
           id: `log-${Date.now()}`,
           date: startDate,
           dayNumber: 1,
-          counselorName: data.counselorName || 'Ibu Rahmawati, S.Psi',
+          counselorName: data.counselorName || 'Guru BK',
           category: 'Konseling Tatap Muka',
           note: 'Penerimaan rujukan dari wali kelas dan pembukaan resmi program pemantauan 40 hari.',
           studentCondition: 'Membaik',
@@ -2089,6 +2060,7 @@ async function startServer() {
               map.set(key, { ...a, id: canonicalId, nisn: cleanNisn });
             });
             mappedRemote.forEach(r => {
+              if ((hasBootSupabase || studentsDB.some(s => !isMockDemoStudent(s))) && isMockDemoAttendanceRecord(r)) return;
               if (!r.nisn || !r.date) return;
               const key = `${r.date}_${r.nisn}`;
               const canonicalId = `att-${r.date}-${r.nisn}`;
@@ -2275,6 +2247,9 @@ async function startServer() {
       students: studentsDB,
       attendance: attendanceDB,
       bkNotes: bkNotesDB,
+      bkLetters: bkLettersDB,
+      waliReferrals: waliReferralsDB,
+      bk40DayMonitoring: bk40DayMonitoringDB,
       settings: schoolSettingsDB
     });
 
@@ -2351,6 +2326,9 @@ async function startServer() {
       students: studentsDB,
       attendance: attendanceDB,
       bkNotes: bkNotesDB,
+      bkLetters: bkLettersDB,
+      waliReferrals: waliReferralsDB,
+      bk40DayMonitoring: bk40DayMonitoringDB,
       settings: schoolSettingsDB
     });
 
@@ -2376,8 +2354,16 @@ async function startServer() {
     });
   });
 
-  // Reset demo database to initial state
-  app.post('/api/reset-data', (req, res) => {
+  // Refresh/Re-hydrate from Supabase if configured (never overwrite real school DB with dummy data)
+  app.post('/api/reset-data', async (req, res) => {
+    const cfg = loadSupabaseConfig();
+    if (cfg.url && cfg.anonKey && cfg.status === 'connected') {
+      await ensureServerHydrated(true);
+      return res.json({
+        success: true,
+        message: 'Data sekolah berhasil disinkronkan ulang dari database Supabase!'
+      });
+    }
     classesDB = [...INITIAL_CLASSES];
     teachersDB = [...INITIAL_TEACHERS];
     studentsDB = [...INITIAL_STUDENTS];
@@ -2390,6 +2376,9 @@ async function startServer() {
       students: studentsDB,
       attendance: attendanceDB,
       bkNotes: bkNotesDB,
+      bkLetters: bkLettersDB,
+      waliReferrals: waliReferralsDB,
+      bk40DayMonitoring: bk40DayMonitoringDB,
       settings: schoolSettingsDB
     });
     res.json({ success: true, message: 'Database telah direset ke kondisi awal!' });
@@ -2587,7 +2576,17 @@ async function startServer() {
         hasHydratedFromCloudOrBackup = true;
         lastCloudMasterPullAt = Date.now();
 
-        saveLocalDBBackup({ classes: classesDB, teachers: teachersDB, students: studentsDB, attendance: attendanceDB, bkNotes: bkNotesDB, settings: schoolSettingsDB });
+        saveLocalDBBackup({
+          classes: classesDB,
+          teachers: teachersDB,
+          students: studentsDB,
+          attendance: attendanceDB,
+          bkNotes: bkNotesDB,
+          bkLetters: bkLettersDB,
+          waliReferrals: waliReferralsDB,
+          bk40DayMonitoring: bk40DayMonitoringDB,
+          settings: schoolSettingsDB
+        });
 
         res.json({
           success: true,

@@ -1,9 +1,9 @@
 import { createClient, SupabaseClient } from '@supabase/supabase-js';
 import fs from 'fs';
 import path from 'path';
-import { ClassRoom, Teacher, Student, AttendanceRecord, SchoolSettings, BKNote } from '../types';
+import { ClassRoom, Teacher, Student, AttendanceRecord, SchoolSettings, BKNote, BKLetterRecord, WaliKelasReferral, BK40DayMonitoring } from '../types';
 import { normalizeDateToYMD } from '../utils/studentAuthHelper';
-import { normalizeGradeLevel, MOCK_DEMO_TEACHER_IDS } from '../utils/dataSync';
+import { normalizeGradeLevel, MOCK_DEMO_TEACHER_IDS, isMockDemoStudent, isMockDemoAttendanceRecord } from '../utils/dataSync';
 
 export interface SupabaseConfig {
   url: string;
@@ -130,6 +130,9 @@ export function saveLocalDBBackup(data: {
   students: Student[];
   attendance: AttendanceRecord[];
   bkNotes?: BKNote[];
+  bkLetters?: BKLetterRecord[];
+  waliReferrals?: WaliKelasReferral[];
+  bk40DayMonitoring?: BK40DayMonitoring[];
   settings?: SchoolSettings;
 }) {
   try {
@@ -151,6 +154,9 @@ export function readLocalDBBackup(): {
   students?: Student[];
   attendance?: AttendanceRecord[];
   bkNotes?: BKNote[];
+  bkLetters?: BKLetterRecord[];
+  waliReferrals?: WaliKelasReferral[];
+  bk40DayMonitoring?: BK40DayMonitoring[];
   settings?: SchoolSettings;
 } | null {
   try {
@@ -704,10 +710,14 @@ export async function pullAllFromSupabase(): Promise<{
       });
     }
 
-    const students: Student[] = (resStudents.data || []).map(s => {
+    const rawMappedStudents: Student[] = (resStudents.data || []).map(s => {
       const existingLocal = (savedBackup?.students || []).find(l => l.id === s.id || l.nisn === s.nisn);
       return decodeStudentFromSupabaseRow(s, existingLocal);
     });
+    const hasRealPulledStudents = rawMappedStudents.some(s => !isMockDemoStudent(s));
+    const students: Student[] = hasRealPulledStudents
+      ? rawMappedStudents.filter(s => !isMockDemoStudent(s))
+      : rawMappedStudents;
 
     const rawAttendance: AttendanceRecord[] = (resAtt.data || []).map(a => ({
       id: a.id,
@@ -729,6 +739,7 @@ export async function pullAllFromSupabase(): Promise<{
 
     const dedupPulledAtt = new Map<string, AttendanceRecord>();
     rawAttendance.forEach(a => {
+      if (hasRealPulledStudents && isMockDemoAttendanceRecord(a)) return;
       const cleanNisn = String(a.nisn || '').trim();
       if (!cleanNisn || !a.date) return;
       const key = `${a.date}_${cleanNisn}`;
@@ -774,7 +785,17 @@ export async function pullAllFromSupabase(): Promise<{
       };
     }
 
-    const fetchedData = { classes, teachers, students, attendance, ...(settings ? { settings } : {}) };
+    const fetchedData = {
+      classes,
+      teachers,
+      students,
+      attendance,
+      ...(savedBackup?.bkNotes ? { bkNotes: savedBackup.bkNotes } : {}),
+      ...(savedBackup?.bkLetters ? { bkLetters: savedBackup.bkLetters } : {}),
+      ...(savedBackup?.waliReferrals ? { waliReferrals: savedBackup.waliReferrals } : {}),
+      ...(savedBackup?.bk40DayMonitoring ? { bk40DayMonitoring: savedBackup.bk40DayMonitoring } : {}),
+      ...(settings ? { settings } : {})
+    };
     saveLocalDBBackup(fetchedData);
 
     saveSupabaseConfig({

@@ -42,7 +42,7 @@ export const BK40DayMonitoringSection: React.FC<BK40DayMonitoringSectionProps> =
   const [isActivateModalOpen, setIsActivateModalOpen] = useState(false);
   const [targetReferral, setTargetReferral] = useState<WaliKelasReferral | null>(null);
   const [startDate, setStartDate] = useState(() => getTodayWibDate());
-  const [counselorName, setCounselorName] = useState(() => user.name || 'Ibu Rahmawati, S.Psi');
+  const [counselorName, setCounselorName] = useState(() => user.name || 'Guru BK');
   const [targetGoals, setTargetGoals] = useState<string[]>([
     'Hadir di madrasah sebelum pukul 07:00 WIB setiap hari sekolah',
     'Nol (0) Alpa selama masa kontrak pemantauan 40 hari',
@@ -141,7 +141,7 @@ export const BK40DayMonitoringSection: React.FC<BK40DayMonitoringSectionProps> =
   const handleOpenActivateModal = (ref: WaliKelasReferral) => {
     setTargetReferral(ref);
     setStartDate(getTodayWibDate());
-    setCounselorName(user.name || 'Ibu Rahmawati, S.Psi');
+    setCounselorName(user.name || 'Guru BK');
     setTargetGoals([
       'Hadir di madrasah sebelum pukul 07:00 WIB setiap hari sekolah',
       'Nol (0) Alpa selama masa kontrak pemantauan 40 hari',

@@ -1,10 +1,11 @@
 import { User, Student, Teacher, ClassRoom, AttendanceRecord, AttendanceStatus, UserRole, SchoolSettings, BKNote, BKLetterRecord, BKLetterType, KBMJournalEntry, WaliKelasReferral, BK40DayMonitoring, BKMonitoringLog, BKMonitoringStatus, ReferralStatus } from '../types';
 import { INITIAL_CLASSES, INITIAL_TEACHERS, INITIAL_STUDENTS, generateInitialAttendance, INITIAL_BK_NOTES, generateInitialKBMJournals, INITIAL_WALI_REFERRALS, INITIAL_BK_40_MONITORING } from '../data/mockDatabase';
 import { getStoredSupabaseConfig, isBrowserSupabaseConfigured, pushAllFromBrowser, pullAllFromBrowser, getBrowserSupabaseClient, deleteTeacherFromBrowserSupabase, deleteClassFromBrowserSupabase, deleteStudentFromBrowserSupabase, upsertTeacherToBrowserSupabase, upsertClassToBrowserSupabase, upsertSettingsToBrowserSupabase, upsertStudentToBrowserSupabase, upsertAttendanceToBrowserSupabase, decodeStudentFromSupabaseRow } from './clientSupabase';
-import { syncClassesAndStudentsData, normalizeGradeLevel, MOCK_DEMO_TEACHER_IDS } from '../utils/dataSync';
+import { syncClassesAndStudentsData, normalizeGradeLevel, MOCK_DEMO_TEACHER_IDS, isMockDemoStudent, isMockDemoAttendanceRecord, MOCK_DEMO_BK_NOTE_IDS, MOCK_DEMO_BK_LETTER_IDS, MOCK_DEMO_WALI_REFERRAL_IDS, MOCK_DEMO_BK_40_IDS, MOCK_DEMO_KBM_JOURNAL_IDS } from '../utils/dataSync';
 import { normalizeDateToYMD, isStudentNameMatch, isStudentBirthDateMatch, getTodayWibDate, isTodayRecord } from '../utils/studentAuthHelper';
 
 const STORAGE_KEY_HYDRATED = 'app_master_hydrated';
+const isRealSchoolStorageMode = () => isBrowserSupabaseConfigured() || localStorage.getItem(STORAGE_KEY_HYDRATED) === 'true';
 const RECENT_EDIT_WINDOW_MS = 15000;
 const recentLocalStudentEdits = new Map<string, { classId: string; className: string; updatedAt: number }>();
 const recentLocalClassEdits = new Map<string, { cls: ClassRoom; updatedAt: number }>();
@@ -120,11 +121,30 @@ function saveLocalTeachers(data: Teacher[]) {
 function getLocalStudents(): Student[] {
   const raw = localStorage.getItem('app_master_students');
   if (!raw) {
-    if (isBrowserSupabaseConfigured()) return [];
+    if (isRealSchoolStorageMode()) return [];
     localStorage.setItem('app_master_students', JSON.stringify(INITIAL_STUDENTS));
     return [...INITIAL_STUDENTS];
   }
-  try { return JSON.parse(raw); } catch { return isBrowserSupabaseConfigured() ? [] : [...INITIAL_STUDENTS]; }
+  try {
+    const parsed: Student[] = JSON.parse(raw);
+    if (Array.isArray(parsed) && parsed.some(s => !isMockDemoStudent(s))) {
+      const cleaned = parsed.filter(s => !isMockDemoStudent(s));
+      if (cleaned.length !== parsed.length) {
+        localStorage.setItem('app_master_students', JSON.stringify(cleaned));
+      }
+      return cleaned;
+    }
+    if (isRealSchoolStorageMode()) {
+      const cleaned = Array.isArray(parsed) ? parsed.filter(s => !isMockDemoStudent(s)) : [];
+      if (Array.isArray(parsed) && cleaned.length !== parsed.length) {
+        localStorage.setItem('app_master_students', JSON.stringify(cleaned));
+      }
+      return cleaned;
+    }
+    return parsed;
+  } catch {
+    return isRealSchoolStorageMode() ? [] : [...INITIAL_STUDENTS];
+  }
 }
 
 function saveLocalStudents(data: Student[]) {
@@ -137,9 +157,10 @@ function getLocalAttendance(): AttendanceRecord[] {
   const validNisns = new Set(localStudents.map(s => s.nisn));
   const validIds = new Set(localStudents.map(s => s.id));
   const validNames = new Set(localStudents.map(s => (s.name || '').trim().toLowerCase()));
+  const realMode = isRealSchoolStorageMode();
 
   if (!raw) {
-    if (isBrowserSupabaseConfigured()) return [];
+    if (realMode) return [];
     const initial = generateInitialAttendance().filter(a =>
       validNisns.has(a.nisn) || validIds.has(a.studentId) || (a.studentName && validNames.has(a.studentName.trim().toLowerCase()))
     );
@@ -148,9 +169,10 @@ function getLocalAttendance(): AttendanceRecord[] {
   }
   try {
     const parsed: AttendanceRecord[] = JSON.parse(raw);
-    const cleaned = parsed.filter(a =>
-      validNisns.has(a.nisn) || validIds.has(a.studentId) || (a.studentName && validNames.has(a.studentName.trim().toLowerCase()))
-    );
+    const cleaned = parsed.filter(a => {
+      if (realMode && isMockDemoAttendanceRecord(a)) return false;
+      return validNisns.has(a.nisn) || validIds.has(a.studentId) || (a.studentName && validNames.has(a.studentName.trim().toLowerCase()));
+    });
     if (cleaned.length !== parsed.length) {
       localStorage.setItem('app_attendance_records', JSON.stringify(cleaned));
     }
@@ -197,10 +219,24 @@ function saveLocalSettings(data: SchoolSettings) {
 function getLocalBKNotes(): BKNote[] {
   const raw = localStorage.getItem('app_bk_notes');
   if (!raw) {
+    if (isRealSchoolStorageMode()) return [];
     localStorage.setItem('app_bk_notes', JSON.stringify(INITIAL_BK_NOTES));
     return [...INITIAL_BK_NOTES];
   }
-  try { return JSON.parse(raw); } catch { return [...INITIAL_BK_NOTES]; }
+  try {
+    const parsed: BKNote[] = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    if (isRealSchoolStorageMode()) {
+      const cleaned = parsed.filter(n => !MOCK_DEMO_BK_NOTE_IDS.has(n.id));
+      if (cleaned.length !== parsed.length) {
+        localStorage.setItem('app_bk_notes', JSON.stringify(cleaned));
+      }
+      return cleaned;
+    }
+    return parsed;
+  } catch {
+    return isRealSchoolStorageMode() ? [] : [...INITIAL_BK_NOTES];
+  }
 }
 
 function saveLocalBKNotes(data: BKNote[]) {
@@ -210,77 +246,22 @@ function saveLocalBKNotes(data: BKNote[]) {
 function getLocalBKLetters(): BKLetterRecord[] {
   const raw = localStorage.getItem('app_bk_letters');
   if (!raw) {
-    const initial: BKLetterRecord[] = [
-      {
-        id: 'ltr-1',
-        type: 'panggilan_ortu',
-        letterNumber: '421.3/BK-SMA-RH/042/2026',
-        date: '2026-08-04',
-        studentId: 'std-9',
-        studentName: 'Rizky Al-Fatih',
-        nisn: '0061234509',
-        className: 'X MIPA 2',
-        parentName: 'H. Subhan',
-        parentPhone: '081234567898',
-        counselorName: 'Ibu Rahmawati, S.Psi',
-        meetingDate: '2026-08-07',
-        meetingTime: '09:00 WIB',
-        venue: 'Ruang Bimbingan & Konseling (BK) SMA Islam Ra\'iyatul Husnan',
-        reason: 'Musyawarah dan koordinasi penanganan ketidakhadiran (Alpa) siswa selama 3 hari berturut-turut.',
-        spLevel: 'SP-1',
-        status: 'Diterbitkan',
-        createdAt: '2026-08-04T08:00:00Z'
-      },
-      {
-        id: 'ltr-2',
-        type: 'pernyataan_siswa',
-        letterNumber: '421.3/SP-SISWA/BK-RH/018/2026',
-        date: '2026-08-05',
-        studentId: 'std-5',
-        studentName: 'Bilal Ramadhan',
-        nisn: '0061234505',
-        className: 'X MIPA 1',
-        parentName: 'H. Mubarok',
-        parentPhone: '081234567894',
-        counselorName: 'Ibu Rahmawati, S.Psi',
-        spLevel: 'SP-1',
-        reason: 'Sering terlambat dan tidak masuk tanpa keterangan pada jam pertama pelajaran.',
-        statementPoints: [
-          'Berjanji akan hadir tepat waktu sebelum bel masuk sekolah pukul 07.00 WIB.',
-          'Tidak akan mengulangi tindakan alpa atau membolos selama kegiatan KBM berlangsung.',
-          'Bersedia mematuhi seluruh tata tertib SMA Islam Ra\'iyatul Husnan tanpa terkecuali.',
-          'Apabila melanggar kembali, siap menerima sanksi tegas hingga pemanggilan orang tua dan skorsing.'
-        ],
-        sanctionCommitment: 'Bersedia menerima sanksi tegas sesuai aturan yayasan dan sekolah apabila melanggar isi perjanjian ini.',
-        status: 'Selesai',
-        createdAt: '2026-08-05T09:30:00Z'
-      },
-      {
-        id: 'ltr-3',
-        type: 'pemberitahuan_yayasan',
-        letterNumber: '421.3/BK-YAYASAN/009/2026',
-        date: '2026-08-06',
-        studentId: 'std-9',
-        studentName: 'Rizky Al-Fatih',
-        nisn: '0061234509',
-        className: 'X MIPA 2',
-        counselorName: 'Ibu Rahmawati, S.Psi',
-        spLevel: 'SP-2',
-        foundationNotificationDetails: {
-          yayasanName: 'Yayasan Ra\'iyatul Husnan',
-          violationsSummary: 'Akumulasi ketidakhadiran alpa lebih dari 5 hari serta pengabaian teguran tata tertib santri/sekolah.',
-          actionsTakenSummary: 'Telah dilakukan konseling individual ke-1, pemanggilan orang tua ke-1, dan penandatanganan surat pernyataan.',
-          recommendedSanction: 'Mohon arahan dan persetujuan pengurus Yayasan untuk pembinaan khusus pesantren dan pembatasan izin keluar.',
-          notesToBoard: 'Diteruskan kepada Ketua Yayasan Ra\'iyatul Husnan dan Komite Sekolah untuk menjadi pertimbangan bersama.'
-        },
-        status: 'Menunggu Tanggapan Yayasan',
-        createdAt: '2026-08-06T10:00:00Z'
-      }
-    ];
-    localStorage.setItem('app_bk_letters', JSON.stringify(initial));
-    return initial;
+    return [];
   }
-  try { return JSON.parse(raw); } catch { return []; }
+  try {
+    const parsed: BKLetterRecord[] = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    if (isRealSchoolStorageMode()) {
+      const cleaned = parsed.filter(l => !MOCK_DEMO_BK_LETTER_IDS.has(l.id));
+      if (cleaned.length !== parsed.length) {
+        localStorage.setItem('app_bk_letters', JSON.stringify(cleaned));
+      }
+      return cleaned;
+    }
+    return parsed;
+  } catch {
+    return [];
+  }
 }
 
 function saveLocalBKLetters(data: BKLetterRecord[]) {
@@ -290,10 +271,24 @@ function saveLocalBKLetters(data: BKLetterRecord[]) {
 function getLocalWaliReferrals(): WaliKelasReferral[] {
   const raw = localStorage.getItem('app_wali_referrals');
   if (!raw) {
+    if (isRealSchoolStorageMode()) return [];
     localStorage.setItem('app_wali_referrals', JSON.stringify(INITIAL_WALI_REFERRALS));
     return [...INITIAL_WALI_REFERRALS];
   }
-  try { return JSON.parse(raw); } catch { return [...INITIAL_WALI_REFERRALS]; }
+  try {
+    const parsed: WaliKelasReferral[] = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    if (isRealSchoolStorageMode()) {
+      const cleaned = parsed.filter(r => !MOCK_DEMO_WALI_REFERRAL_IDS.has(r.id));
+      if (cleaned.length !== parsed.length) {
+        localStorage.setItem('app_wali_referrals', JSON.stringify(cleaned));
+      }
+      return cleaned;
+    }
+    return parsed;
+  } catch {
+    return isRealSchoolStorageMode() ? [] : [...INITIAL_WALI_REFERRALS];
+  }
 }
 
 function saveLocalWaliReferrals(data: WaliKelasReferral[]) {
@@ -303,10 +298,24 @@ function saveLocalWaliReferrals(data: WaliKelasReferral[]) {
 function getLocalBK40DayMonitoring(): BK40DayMonitoring[] {
   const raw = localStorage.getItem('app_bk_40_monitoring');
   if (!raw) {
+    if (isRealSchoolStorageMode()) return [];
     localStorage.setItem('app_bk_40_monitoring', JSON.stringify(INITIAL_BK_40_MONITORING));
     return [...INITIAL_BK_40_MONITORING];
   }
-  try { return JSON.parse(raw); } catch { return [...INITIAL_BK_40_MONITORING]; }
+  try {
+    const parsed: BK40DayMonitoring[] = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    if (isRealSchoolStorageMode()) {
+      const cleaned = parsed.filter(m => !MOCK_DEMO_BK_40_IDS.has(m.id));
+      if (cleaned.length !== parsed.length) {
+        localStorage.setItem('app_bk_40_monitoring', JSON.stringify(cleaned));
+      }
+      return cleaned;
+    }
+    return parsed;
+  } catch {
+    return isRealSchoolStorageMode() ? [] : [...INITIAL_BK_40_MONITORING];
+  }
 }
 
 function saveLocalBK40DayMonitoring(data: BK40DayMonitoring[]) {
@@ -316,13 +325,22 @@ function saveLocalBK40DayMonitoring(data: BK40DayMonitoring[]) {
 function getLocalKBMJournals(): KBMJournalEntry[] {
   const raw = localStorage.getItem('app_kbm_journals');
   if (!raw) {
+    if (isRealSchoolStorageMode()) return [];
     const initial = generateInitialKBMJournals();
     localStorage.setItem('app_kbm_journals', JSON.stringify(initial));
     return initial;
   }
   try {
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed : [];
+    const parsed: KBMJournalEntry[] = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    if (isRealSchoolStorageMode()) {
+      const cleaned = parsed.filter(j => !MOCK_DEMO_KBM_JOURNAL_IDS.has(j.id));
+      if (cleaned.length !== parsed.length) {
+        localStorage.setItem('app_kbm_journals', JSON.stringify(cleaned));
+      }
+      return cleaned;
+    }
+    return parsed;
   } catch {
     return [];
   }
@@ -600,11 +618,11 @@ export const apiService = {
       return { success: false, error: 'Password yang Anda masukkan salah.' };
     }
 
-    if (teachers.length === 0 && (lowerUname === 'bk' || lowerUname === 'rahma')) {
+    if (!isBrowserSupabaseConfigured() && teachers.length === 0 && (lowerUname === 'bk' || lowerUname === 'rahma')) {
       if (trimmedPassword === 'bk123' || trimmedPassword === 'guru123' || trimmedPassword === 'admin123' || trimmedPassword === '123') {
         return {
           success: true,
-          user: { id: 'tch-bk', username: 'rahma', name: 'Ibu Rahmawati, S.Psi', role: 'bk', nip: '199105152016022005' }
+          user: { id: 'tch-bk', username: 'rahma', name: 'Guru BK', role: 'bk', nip: '' }
         };
       }
       return { success: false, error: 'Password Guru BK salah.' };
@@ -1371,6 +1389,9 @@ export const apiService = {
 
     const res = await safeFetchJson<{ notes?: BKNote[] }>(`/api/bk/notes?${query.toString()}`);
     if (res.ok && res.data?.notes) {
+      if (!params?.studentId && !params?.search && !params?.statusResiko) {
+        saveLocalBKNotes(res.data.notes);
+      }
       return { success: true, notes: res.data.notes };
     }
 
@@ -1458,6 +1479,9 @@ export const apiService = {
 
     const res = await safeFetchJson<{ letters?: BKLetterRecord[] }>(`/api/bk/letters?${query.toString()}`);
     if (res.ok && res.data?.letters) {
+      if (!params?.type && !params?.studentId && !params?.search) {
+        saveLocalBKLetters(res.data.letters);
+      }
       return { success: true, letters: res.data.letters };
     }
 
@@ -1511,7 +1535,7 @@ export const apiService = {
       className: letterData.className || '',
       parentName: letterData.parentName || 'Orang Tua / Wali',
       parentPhone: letterData.parentPhone || '',
-      counselorName: letterData.counselorName || 'Ibu Rahmawati, S.Psi',
+      counselorName: letterData.counselorName || 'Guru BK',
       meetingDate: letterData.meetingDate,
       meetingTime: letterData.meetingTime,
       venue: letterData.venue,
@@ -1550,6 +1574,9 @@ export const apiService = {
 
     const res = await safeFetchJson<{ referrals?: WaliKelasReferral[] }>(`/api/bk/referrals?${query.toString()}`);
     if (res.ok && res.data?.referrals) {
+      if (!params?.classId && !params?.studentId && !params?.status && !params?.search) {
+        saveLocalWaliReferrals(res.data.referrals);
+      }
       return { success: true, referrals: res.data.referrals };
     }
 
@@ -1639,6 +1666,9 @@ export const apiService = {
 
     const res = await safeFetchJson<{ monitorings?: BK40DayMonitoring[] }>(`/api/bk/monitoring-40?${query.toString()}`);
     if (res.ok && res.data?.monitorings) {
+      if (!params?.classId && !params?.studentId && !params?.status && !params?.search) {
+        saveLocalBK40DayMonitoring(res.data.monitorings);
+      }
       return { success: true, monitorings: res.data.monitorings };
     }
 
@@ -1691,7 +1721,7 @@ export const apiService = {
       className: data.className || '',
       waliKelasId: data.waliKelasId,
       waliKelasName: data.waliKelasName || 'Wali Kelas',
-      counselorName: data.counselorName || 'Ibu Rahmawati, S.Psi',
+      counselorName: data.counselorName || 'Guru BK',
       startDate,
       endDate,
       totalDays: 40,
@@ -1707,7 +1737,7 @@ export const apiService = {
           id: `log-${Date.now()}`,
           date: startDate,
           dayNumber: 1,
-          counselorName: data.counselorName || 'Ibu Rahmawati, S.Psi',
+          counselorName: data.counselorName || 'Guru BK',
           category: 'Konseling Tatap Muka',
           note: 'Penerimaan rujukan dari wali kelas dan pembukaan resmi program pemantauan 40 hari.',
           studentCondition: 'Membaik',
@@ -2028,8 +2058,9 @@ export const apiService = {
     });
     if (res.ok && res.data) {
       try {
-        const serverRecords = res.data.records || [];
-        const localRecords = getLocalAttendance();
+        const realMode = isRealSchoolStorageMode();
+        const serverRecords = (res.data.records || []).filter(r => !(realMode && isMockDemoAttendanceRecord(r)));
+        const localRecords = getLocalAttendance().filter(r => !(realMode && isMockDemoAttendanceRecord(r)));
 
         // Merge records so locally scanned records or recent attendances are preserved
         const mergedMap = new Map<string, AttendanceRecord>();
@@ -2081,23 +2112,25 @@ export const apiService = {
             .limit(2000);
 
           if (sbAtt && sbAtt.length > 0) {
-            const mapped: AttendanceRecord[] = sbAtt.map((r: any) => ({
-              id: `att-${r.date}-${String(r.nisn || '').trim()}`,
-              studentId: r.student_id || '',
-              nisn: String(r.nisn || '').trim(),
-              studentName: String(r.student_name || '').trim(),
-              classId: r.class_id || '',
-              className: r.class_name || '',
-              date: r.date,
-              time: r.time || '-',
-              status: r.status,
-              notes: r.notes || '',
-              recordedBy: r.recorded_by || 'System',
-              recordedByRole: r.recorded_by_role || 'guru',
-              checkOutTime: r.check_out_time || '-',
-              checkOutStatus: r.check_out_status || '-',
-              checkOutBy: r.check_out_by || '-'
-            }));
+            const mapped: AttendanceRecord[] = sbAtt
+              .map((r: any) => ({
+                id: `att-${r.date}-${String(r.nisn || '').trim()}`,
+                studentId: r.student_id || '',
+                nisn: String(r.nisn || '').trim(),
+                studentName: String(r.student_name || '').trim(),
+                classId: r.class_id || '',
+                className: r.class_name || '',
+                date: r.date,
+                time: r.time || '-',
+                status: r.status,
+                notes: r.notes || '',
+                recordedBy: r.recorded_by || 'System',
+                recordedByRole: r.recorded_by_role || 'guru',
+                checkOutTime: r.check_out_time || '-',
+                checkOutStatus: r.check_out_status || '-',
+                checkOutBy: r.check_out_by || '-'
+              }))
+              .filter(r => !isMockDemoAttendanceRecord(r));
             saveLocalAttendance(mapped);
             return { records: mapped, total: mapped.length };
           }

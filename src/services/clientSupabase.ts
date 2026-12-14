@@ -1,7 +1,7 @@
 import { createClient, SupabaseClient } from '@supabase/supabase-js';
 import { ClassRoom, Teacher, Student, AttendanceRecord, SchoolSettings, BKNote } from '../types';
 import { normalizeDateToYMD } from '../utils/studentAuthHelper';
-import { normalizeGradeLevel, MOCK_DEMO_TEACHER_IDS } from '../utils/dataSync';
+import { normalizeGradeLevel, MOCK_DEMO_TEACHER_IDS, isMockDemoStudent, isMockDemoAttendanceRecord } from '../utils/dataSync';
 
 const STORAGE_KEY_URL = 'app_supabase_url';
 const STORAGE_KEY_KEY = 'app_supabase_anon_key';
@@ -473,12 +473,16 @@ export async function pullAllFromBrowser(url: string, anonKey: string): Promise<
       if (rawLocalSt) localStudentsList = JSON.parse(rawLocalSt);
     } catch (e) {}
 
-    const students: Student[] = (rawStudents || []).map((s: any) => {
+    const rawMappedStudents: Student[] = (rawStudents || []).map((s: any) => {
       const existingLocal = localStudentsList.find(l => l.id === s.id || l.nisn === s.nisn);
       return decodeStudentFromSupabaseRow(s, existingLocal);
     });
+    const hasRealPulledStudents = rawMappedStudents.some(s => !isMockDemoStudent(s));
+    const students: Student[] = hasRealPulledStudents
+      ? rawMappedStudents.filter(s => !isMockDemoStudent(s))
+      : rawMappedStudents;
 
-    const attendance: AttendanceRecord[] = (rawAtt || []).map((a: any) => ({
+    const rawMappedAttendance: AttendanceRecord[] = (rawAtt || []).map((a: any) => ({
       id: a.id,
       studentId: a.student_id || a.nisn,
       nisn: a.nisn,
@@ -495,6 +499,9 @@ export async function pullAllFromBrowser(url: string, anonKey: string): Promise<
       checkOutStatus: a.check_out_status || undefined,
       checkOutBy: a.check_out_by || undefined
     }));
+    const attendance: AttendanceRecord[] = hasRealPulledStudents
+      ? rawMappedAttendance.filter(a => !isMockDemoAttendanceRecord(a))
+      : rawMappedAttendance;
 
     const nowIso = new Date().toISOString();
     localStorage.setItem(STORAGE_KEY_LAST_SYNC, nowIso);

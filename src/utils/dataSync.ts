@@ -95,6 +95,44 @@ export const MOCK_DEMO_TEACHER_IDS = new Set([
   'tch-bk'
 ]);
 
+export const MOCK_DEMO_STUDENT_IDS = new Set(
+  Array.from({ length: 15 }, (_, i) => `std-${i + 1}`)
+);
+
+export const MOCK_DEMO_STUDENT_NISNS = new Set(
+  Array.from({ length: 15 }, (_, i) => `00612345${String(i + 1).padStart(2, '0')}`)
+);
+
+export const MOCK_DEMO_BK_NOTE_IDS = new Set(['bk-1', 'bk-2']);
+export const MOCK_DEMO_BK_LETTER_IDS = new Set(['ltr-1', 'ltr-2', 'ltr-3']);
+export const MOCK_DEMO_WALI_REFERRAL_IDS = new Set(['ref-1', 'ref-2']);
+export const MOCK_DEMO_BK_40_IDS = new Set(['mon-1']);
+export const MOCK_DEMO_KBM_JOURNAL_IDS = new Set([
+  'kbm-jrn-1',
+  'kbm-jrn-2',
+  'kbm-jrn-3',
+  'kbm-jrn-4',
+  'kbm-jrn-5',
+  'kbm-jrn-6',
+  'kbm-jrn-7'
+]);
+
+export function isMockDemoStudent(student: { id?: string; nisn?: string }): boolean {
+  const id = String(student?.id || '').trim();
+  const nisn = String(student?.nisn || '').trim();
+  return (Boolean(id) && MOCK_DEMO_STUDENT_IDS.has(id)) || (Boolean(nisn) && MOCK_DEMO_STUDENT_NISNS.has(nisn));
+}
+
+export function isMockDemoAttendanceRecord(record: { id?: string; studentId?: string; nisn?: string }): boolean {
+  const id = String(record?.id || '').trim();
+  const studentId = String(record?.studentId || '').trim();
+  const nisn = String(record?.nisn || '').trim();
+  if (studentId && MOCK_DEMO_STUDENT_IDS.has(studentId)) return true;
+  if (nisn && MOCK_DEMO_STUDENT_NISNS.has(nisn)) return true;
+  if (id && /^att-.*-00612345(0[1-9]|1[0-5])$/.test(id)) return true;
+  return false;
+}
+
 export function syncClassesAndStudentsData(
   classes: ClassRoom[],
   students: Student[],
@@ -116,7 +154,12 @@ export function syncClassesAndStudentsData(
     }
     return cls;
   });
-  const currentStudents = students ? [...students] : [];
+
+  const rawStudents = students ? [...students] : [];
+  const hasRealStudents = rawStudents.some(s => !isMockDemoStudent(s));
+  const currentStudents = hasRealStudents
+    ? rawStudents.filter(s => !isMockDemoStudent(s))
+    : rawStudents;
 
   const teacherById = new Map<string, Teacher>();
   filteredTeachers.forEach(t => {

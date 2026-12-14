@@ -86,7 +86,7 @@ export const BKCounselingSection: React.FC<BKCounselingSectionProps> = ({
     meetingDate: new Date(Date.now() + 2 * 24 * 60 * 60 * 1000).toISOString().split('T')[0],
     meetingTime: '09:00',
     venue: 'Ruangan Bimbingan Konseling (BK) SMA Islam Ra\'iyatul Husnan',
-    counselorName: user?.name || 'Ibu Rahmawati, S.Psi',
+    counselorName: user?.name || 'Guru BK',
     reason: 'Penyelesaian dan klarifikasi ketidakhadiran (Alpa/Sakit/Izin berulang).'
   });
 
@@ -261,7 +261,7 @@ export const BKCounselingSection: React.FC<BKCounselingSectionProps> = ({
           studentName: selectedStudentForAction.name,
           nisn: selectedStudentForAction.nisn,
           className: selectedStudentForAction.className,
-          counselorName: user?.name || 'Ibu Rahmawati, S.Psi (Guru BK)',
+          counselorName: user?.name || 'Guru BK',
           ...noteForm
         });
         if (res.success) {
@@ -294,7 +294,7 @@ export const BKCounselingSection: React.FC<BKCounselingSectionProps> = ({
       meetingDate: new Date(Date.now() + 2 * 24 * 60 * 60 * 1000).toISOString().split('T')[0],
       meetingTime: '09:00 WIB',
       venue: 'Ruang Bimbingan Konseling (BK) SMA Islam Ra\'iyatul Husnan',
-      counselorName: user?.name || 'Ibu Rahmawati, S.Psi',
+      counselorName: user?.name || 'Guru BK',
       reason: 'Koordinasi dan tindak lanjut penanganan kedisiplinan serta presensi ketidakhadiran siswa di sekolah.'
     });
     // Immediately switch to the letter generator tab and show popup
@@ -439,7 +439,7 @@ export const BKCounselingSection: React.FC<BKCounselingSectionProps> = ({
                 BK
               </div>
               <div className="text-left">
-                <p className="text-xs font-extrabold text-amber-300">{user?.name || 'Ibu Rahmawati, S.Psi'}</p>
+                <p className="text-xs font-extrabold text-amber-300">{user?.name || 'Guru BK'}</p>
                 <p className="text-[10px] text-teal-200">Guru BK & Konselor Sekolah</p>
               </div>
             </div>
