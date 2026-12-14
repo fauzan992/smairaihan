@@ -1,8 +1,13 @@
 import { User, Student, Teacher, ClassRoom, AttendanceRecord, AttendanceStatus, UserRole, SchoolSettings, BKNote, BKLetterRecord, BKLetterType, KBMJournalEntry, WaliKelasReferral, BK40DayMonitoring, BKMonitoringLog, BKMonitoringStatus, ReferralStatus } from '../types';
 import { INITIAL_CLASSES, INITIAL_TEACHERS, INITIAL_STUDENTS, generateInitialAttendance, INITIAL_BK_NOTES, generateInitialKBMJournals, INITIAL_WALI_REFERRALS, INITIAL_BK_40_MONITORING } from '../data/mockDatabase';
-import { getStoredSupabaseConfig, isBrowserSupabaseConfigured, pushAllFromBrowser, pullAllFromBrowser, getBrowserSupabaseClient, deleteTeacherFromBrowserSupabase, deleteClassFromBrowserSupabase, deleteStudentFromBrowserSupabase, upsertTeacherToBrowserSupabase, upsertSettingsToBrowserSupabase, upsertStudentToBrowserSupabase, upsertAttendanceToBrowserSupabase, decodeStudentFromSupabaseRow } from './clientSupabase';
-import { syncClassesAndStudentsData } from '../utils/dataSync';
+import { getStoredSupabaseConfig, isBrowserSupabaseConfigured, pushAllFromBrowser, pullAllFromBrowser, getBrowserSupabaseClient, deleteTeacherFromBrowserSupabase, deleteClassFromBrowserSupabase, deleteStudentFromBrowserSupabase, upsertTeacherToBrowserSupabase, upsertClassToBrowserSupabase, upsertSettingsToBrowserSupabase, upsertStudentToBrowserSupabase, upsertAttendanceToBrowserSupabase, decodeStudentFromSupabaseRow } from './clientSupabase';
+import { syncClassesAndStudentsData, normalizeGradeLevel, MOCK_DEMO_TEACHER_IDS } from '../utils/dataSync';
 import { normalizeDateToYMD, isStudentNameMatch, isStudentBirthDateMatch, getTodayWibDate, isTodayRecord } from '../utils/studentAuthHelper';
+
+const STORAGE_KEY_HYDRATED = 'app_master_hydrated';
+const RECENT_EDIT_WINDOW_MS = 15000;
+const recentLocalStudentEdits = new Map<string, { classId: string; className: string; updatedAt: number }>();
+const recentLocalClassEdits = new Map<string, { cls: ClassRoom; updatedAt: number }>();
 
 // Safe JSON fetch wrapper that checks Content-Type to prevent HTML "Unexpected token T" errors on Vercel
 async function safeFetchJson<T = any>(url: string, options?: RequestInit): Promise<{ ok: boolean; status: number; data?: T; isHtml?: boolean; error?: string }> {
@@ -75,10 +80,11 @@ const DEFAULT_SETTINGS: SchoolSettings = {
 function getLocalClasses(): ClassRoom[] {
   const raw = localStorage.getItem('app_master_classes');
   if (!raw) {
+    if (isBrowserSupabaseConfigured()) return [];
     localStorage.setItem('app_master_classes', JSON.stringify(INITIAL_CLASSES));
     return [...INITIAL_CLASSES];
   }
-  try { return JSON.parse(raw); } catch { return [...INITIAL_CLASSES]; }
+  try { return JSON.parse(raw); } catch { return isBrowserSupabaseConfigured() ? [] : [...INITIAL_CLASSES]; }
 }
 
 function saveLocalClasses(data: ClassRoom[]) {
@@ -88,10 +94,23 @@ function saveLocalClasses(data: ClassRoom[]) {
 function getLocalTeachers(): Teacher[] {
   const raw = localStorage.getItem('app_master_teachers');
   if (!raw) {
+    if (isBrowserSupabaseConfigured()) return [];
     localStorage.setItem('app_master_teachers', JSON.stringify(INITIAL_TEACHERS));
     return [...INITIAL_TEACHERS];
   }
-  try { return JSON.parse(raw); } catch { return [...INITIAL_TEACHERS]; }
+  try {
+    const parsed: Teacher[] = JSON.parse(raw);
+    if (Array.isArray(parsed) && parsed.some(t => t.id && !MOCK_DEMO_TEACHER_IDS.has(t.id))) {
+      const cleaned = parsed.filter(t => !MOCK_DEMO_TEACHER_IDS.has(t.id));
+      if (cleaned.length !== parsed.length) {
+        localStorage.setItem('app_master_teachers', JSON.stringify(cleaned));
+      }
+      return cleaned;
+    }
+    return parsed;
+  } catch {
+    return isBrowserSupabaseConfigured() ? [] : [...INITIAL_TEACHERS];
+  }
 }
 
 function saveLocalTeachers(data: Teacher[]) {
@@ -101,10 +120,11 @@ function saveLocalTeachers(data: Teacher[]) {
 function getLocalStudents(): Student[] {
   const raw = localStorage.getItem('app_master_students');
   if (!raw) {
+    if (isBrowserSupabaseConfigured()) return [];
     localStorage.setItem('app_master_students', JSON.stringify(INITIAL_STUDENTS));
     return [...INITIAL_STUDENTS];
   }
-  try { return JSON.parse(raw); } catch { return [...INITIAL_STUDENTS]; }
+  try { return JSON.parse(raw); } catch { return isBrowserSupabaseConfigured() ? [] : [...INITIAL_STUDENTS]; }
 }
 
 function saveLocalStudents(data: Student[]) {
@@ -119,6 +139,7 @@ function getLocalAttendance(): AttendanceRecord[] {
   const validNames = new Set(localStudents.map(s => (s.name || '').trim().toLowerCase()));
 
   if (!raw) {
+    if (isBrowserSupabaseConfigured()) return [];
     const initial = generateInitialAttendance().filter(a =>
       validNisns.has(a.nisn) || validIds.has(a.studentId) || (a.studentName && validNames.has(a.studentName.trim().toLowerCase()))
     );
@@ -338,21 +359,10 @@ function saveLocalSubjects(data: string[]) {
   localStorage.setItem('app_master_subjects', JSON.stringify(data));
 }
 
-// Background auto-sync to Supabase if configured in browser
+// Surgical Supabase syncs are handled per-operation; disable automatic full-dump pushes
+// to prevent stale client caches from ever overwriting classes/teachers on cloud.
 async function triggerAutoSupabaseSync() {
-  try {
-    const config = getStoredSupabaseConfig();
-    if (config.status === 'connected' && config.url && config.anonKey && config.autoSync) {
-      await pushAllFromBrowser(config.url, config.anonKey, {
-        classes: getLocalClasses(),
-        teachers: getLocalTeachers(),
-        students: getLocalStudents(),
-        attendance: getLocalAttendance()
-      });
-    }
-  } catch (err) {
-    console.warn('Background Supabase client auto-sync:', err);
-  }
+  return;
 }
 
 // Auto-sync Supabase Credentials from Server to Client localStorage
@@ -590,7 +600,7 @@ export const apiService = {
       return { success: false, error: 'Password yang Anda masukkan salah.' };
     }
 
-    if (lowerUname === 'bk' || lowerUname === 'rahma') {
+    if (teachers.length === 0 && (lowerUname === 'bk' || lowerUname === 'rahma')) {
       if (trimmedPassword === 'bk123' || trimmedPassword === 'guru123' || trimmedPassword === 'admin123' || trimmedPassword === '123') {
         return {
           success: true,
@@ -724,31 +734,54 @@ export const apiService = {
     // Automatically ensure client has active Supabase credentials from server
     syncSupabaseCredentialsWithServer().catch(() => {});
 
-    // 1. Try Browser Supabase Client FIRST if configured and connected
+    const now = Date.now();
+    const applyRecentClassEdits = (classesList: ClassRoom[]) => {
+      return classesList.map(c => {
+        const recentCls = recentLocalClassEdits.get(c.id);
+        if (recentCls && now - recentCls.updatedAt < RECENT_EDIT_WINDOW_MS) {
+          return { ...c, ...recentCls.cls };
+        }
+        return c;
+      });
+    };
+
+    const applyRecentStudentEdits = (studentsList: Student[]) => {
+      return studentsList.map(st => {
+        const recentSt = recentLocalStudentEdits.get(st.id) || (st.nisn ? recentLocalStudentEdits.get(st.nisn) : undefined);
+        if (recentSt && now - recentSt.updatedAt < RECENT_EDIT_WINDOW_MS) {
+          return { ...st, classId: recentSt.classId, className: recentSt.className };
+        }
+        return st;
+      });
+    };
+
+    // 1. Fetch from backend API FIRST when available (authoritative Express + local-db + Supabase sync)
+    const res = await safeFetchJson<{ classes: ClassRoom[]; teachers: Teacher[]; students: Student[] }>(`/api/master/data?t=${Date.now()}`);
+    if (res.ok && res.data) {
+      const mergedClasses = applyRecentClassEdits(res.data.classes || []);
+      const mergedStudents = applyRecentStudentEdits(res.data.students || []);
+      const synced = syncClassesAndStudentsData(mergedClasses, mergedStudents, res.data.teachers || []);
+      saveLocalClasses(synced.classes);
+      saveLocalStudents(synced.students);
+      saveLocalTeachers(synced.teachers);
+      localStorage.setItem(STORAGE_KEY_HYDRATED, 'true');
+      return synced;
+    }
+
+    // 2. Fallback to Browser Supabase Client in static/serverless mode without local backend
     try {
       const sbConfig = getStoredSupabaseConfig();
       if (sbConfig.url && sbConfig.anonKey && sbConfig.status === 'connected') {
         const pullRes = await pullAllFromBrowser(sbConfig.url, sbConfig.anonKey);
-        if (pullRes.success && pullRes.data && pullRes.data.students.length > 0) {
-          const localStudents = getLocalStudents();
-          // Merge with any fresh local updates to prevent race conditions
-          const mergedStudents = pullRes.data.students.map(remoteStudent => {
-            const local = localStudents.find(l => l.id === remoteStudent.id || l.nisn === remoteStudent.nisn);
-            if (local && local.classId && (local.classId !== remoteStudent.classId || local.className !== remoteStudent.className)) {
-              return {
-                ...remoteStudent,
-                classId: local.classId,
-                className: local.className
-              };
-            }
-            return remoteStudent;
-          });
-
-          const synced = syncClassesAndStudentsData(pullRes.data.classes, mergedStudents, pullRes.data.teachers);
+        if (pullRes.success && pullRes.data && (pullRes.data.classes.length > 0 || pullRes.data.students.length > 0)) {
+          const mergedClasses = applyRecentClassEdits(pullRes.data.classes);
+          const mergedStudents = applyRecentStudentEdits(pullRes.data.students);
+          const synced = syncClassesAndStudentsData(mergedClasses, mergedStudents, pullRes.data.teachers);
           saveLocalClasses(synced.classes);
           saveLocalStudents(synced.students);
           saveLocalTeachers(synced.teachers);
           saveLocalAttendance(pullRes.data.attendance);
+          localStorage.setItem(STORAGE_KEY_HYDRATED, 'true');
           return synced;
         }
       }
@@ -756,31 +789,7 @@ export const apiService = {
       console.warn('Browser Supabase pull in getMasterData:', err);
     }
 
-    // 2. Fetch from backend API
-    const res = await safeFetchJson<{ classes: ClassRoom[]; teachers: Teacher[]; students: Student[] }>(`/api/master/data?t=${Date.now()}`);
-    if (res.ok && res.data) {
-      const localStudents = getLocalStudents();
-      const serverStudents = res.data.students || [];
-      const mergedStudents = serverStudents.map(serverStudent => {
-        const local = localStudents.find(l => l.id === serverStudent.id || l.nisn === serverStudent.nisn);
-        if (local && local.classId && (local.classId !== serverStudent.classId || local.className !== serverStudent.className)) {
-          return {
-            ...serverStudent,
-            classId: local.classId,
-            className: local.className
-          };
-        }
-        return serverStudent;
-      });
-
-      const synced = syncClassesAndStudentsData(res.data.classes || [], mergedStudents, res.data.teachers || []);
-      // Sync local storage cache for offline / fallback
-      saveLocalClasses(synced.classes);
-      saveLocalStudents(synced.students);
-      saveLocalTeachers(synced.teachers);
-      return synced;
-    }
-
+    // 3. Offline local cache fallback
     const localSynced = syncClassesAndStudentsData(getLocalClasses(), getLocalStudents(), getLocalTeachers());
     saveLocalClasses(localSynced.classes);
     saveLocalStudents(localSynced.students);
@@ -820,7 +829,7 @@ export const apiService = {
       name: String(normalizedData.name || '').trim(),
       gender: normalizedData.gender || 'L',
       classId: normalizedData.classId || 'cls-1',
-      className: normalizedData.className || 'X MIPA 1',
+      className: normalizedData.className || 'X 1',
       birthDate: normalizedData.birthDate || undefined,
       address: normalizedData.address || undefined,
       academicYear: normalizedData.academicYear || '2024/2025',
@@ -868,6 +877,11 @@ export const apiService = {
       students.push(updatedStudent);
     }
     saveLocalStudents(students);
+    const editNow = Date.now();
+    recentLocalStudentEdits.set(updatedStudent.id, { classId: updatedStudent.classId, className: updatedStudent.className, updatedAt: editNow });
+    if (updatedStudent.nisn) {
+      recentLocalStudentEdits.set(updatedStudent.nisn, { classId: updatedStudent.classId, className: updatedStudent.className, updatedAt: editNow });
+    }
 
     // Update local classes studentCount
     const localClasses = getLocalClasses();
@@ -1029,11 +1043,24 @@ export const apiService = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(teacherData)
     });
-    if (res.ok && res.data) {
+    if (res.ok && res.data?.teacher) {
+      const teachers = getLocalTeachers().map(t =>
+        (res.data!.teacher!.assignedClassId && t.assignedClassId === res.data!.teacher!.assignedClassId && t.id !== res.data!.teacher!.id)
+          ? { ...t, assignedClassId: undefined, assignedClassName: undefined }
+          : t
+      );
+      teachers.push(res.data.teacher);
+      saveLocalTeachers(teachers);
+      await upsertTeacherToBrowserSupabase(res.data.teacher);
       return { success: true, teacher: res.data.teacher, message: res.data.message };
+    }
+    if (res.error && !res.isHtml) {
+      return { success: false, error: res.error };
     }
 
     const teachers = getLocalTeachers();
+    const classes = getLocalClasses();
+    const assignedClass = teacherData.assignedClassId ? classes.find(c => c.id === teacherData.assignedClassId) : undefined;
     const newTeacher: Teacher = {
       id: `tch-${Date.now()}`,
       nip: (teacherData.nip || '').trim(),
@@ -1042,14 +1069,21 @@ export const apiService = {
       username: (teacherData.username || 'guru').trim().toLowerCase(),
       password: teacherData.password ? teacherData.password.trim() : undefined,
       subject: teacherData.subject || 'Mata Pelajaran',
-      assignedClassId: teacherData.assignedClassId,
-      assignedClassName: teacherData.assignedClassName,
+      assignedClassId: assignedClass ? assignedClass.id : undefined,
+      assignedClassName: assignedClass?.name || teacherData.assignedClassName,
       role: teacherData.role || 'guru'
     };
-    teachers.push(newTeacher);
-    saveLocalTeachers(teachers);
+    const cleanedTeachers = teachers.map(t =>
+      (newTeacher.assignedClassId && t.assignedClassId === newTeacher.assignedClassId)
+        ? { ...t, assignedClassId: undefined, assignedClassName: undefined }
+        : t
+    );
+    cleanedTeachers.push(newTeacher);
+    saveLocalTeachers(cleanedTeachers);
+    if (assignedClass) {
+      saveLocalClasses(classes.map(c => c.id === assignedClass.id ? { ...c, teacherId: newTeacher.id, teacherName: newTeacher.name } : c));
+    }
     await upsertTeacherToBrowserSupabase(newTeacher);
-    triggerAutoSupabaseSync();
 
     return { success: true, teacher: newTeacher, message: 'Data guru berhasil ditambahkan.' };
   },
@@ -1060,18 +1094,53 @@ export const apiService = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(teacherData)
     });
-    if (res.ok && res.data) {
-      return { success: true, teacher: res.data.teacher, message: res.data.message };
+    if (res.ok && res.data?.teacher) {
+      const updated = res.data.teacher;
+      const teachers = getLocalTeachers().map(t => {
+        if (t.id === id) return updated;
+        if (updated.assignedClassId && t.assignedClassId === updated.assignedClassId) {
+          return { ...t, assignedClassId: undefined, assignedClassName: undefined };
+        }
+        return t;
+      });
+      saveLocalTeachers(teachers);
+      await upsertTeacherToBrowserSupabase(updated);
+      return { success: true, teacher: updated, message: res.data.message };
+    }
+    if (res.error && !res.isHtml) {
+      return { success: false, error: res.error };
     }
 
     const teachers = getLocalTeachers();
+    const classes = getLocalClasses();
     const idx = teachers.findIndex(t => t.id === id);
     if (idx !== -1) {
-      teachers[idx] = { ...teachers[idx], ...teacherData };
-      saveLocalTeachers(teachers);
-      await upsertTeacherToBrowserSupabase(teachers[idx]);
-      triggerAutoSupabaseSync();
-      return { success: true, teacher: teachers[idx], message: 'Data guru berhasil diperbarui.' };
+      const assignedClass = teacherData.assignedClassId ? classes.find(c => c.id === teacherData.assignedClassId) : undefined;
+      const updatedTeacher: Teacher = {
+        ...teachers[idx],
+        ...teacherData,
+        assignedClassId: teacherData.assignedClassId !== undefined ? (assignedClass ? assignedClass.id : undefined) : teachers[idx].assignedClassId,
+        assignedClassName: teacherData.assignedClassId !== undefined ? (assignedClass ? assignedClass.name : undefined) : teachers[idx].assignedClassName
+      };
+      const cleanedTeachers = teachers.map((t, i) => {
+        if (i === idx) return updatedTeacher;
+        if (updatedTeacher.assignedClassId && t.assignedClassId === updatedTeacher.assignedClassId) {
+          return { ...t, assignedClassId: undefined, assignedClassName: undefined };
+        }
+        return t;
+      });
+      saveLocalTeachers(cleanedTeachers);
+      saveLocalClasses(classes.map(c => {
+        if (updatedTeacher.assignedClassId && c.id === updatedTeacher.assignedClassId) {
+          return { ...c, teacherId: updatedTeacher.id, teacherName: updatedTeacher.name };
+        }
+        if (c.teacherId === id && c.id !== updatedTeacher.assignedClassId) {
+          return { ...c, teacherId: undefined, teacherName: undefined };
+        }
+        return c;
+      }));
+      await upsertTeacherToBrowserSupabase(updatedTeacher);
+      return { success: true, teacher: updatedTeacher, message: 'Data guru berhasil diperbarui.' };
     }
     return { success: false, error: 'Data guru tidak ditemukan.' };
   },
@@ -1079,7 +1148,10 @@ export const apiService = {
   async deleteTeacher(id: string): Promise<{ success: boolean; error?: string; message?: string }> {
     const res = await safeFetchJson<{ message?: string }>(`/api/master/teachers/${id}`, { method: 'DELETE' });
     if (res.ok && res.data) {
-      deleteTeacherFromBrowserSupabase(id);
+      const targetTeacher = getLocalTeachers().find(t => t.id === id);
+      saveLocalTeachers(getLocalTeachers().filter(t => t.id !== id));
+      saveLocalClasses(getLocalClasses().map(c => c.teacherId === id ? { ...c, teacherId: undefined, teacherName: undefined } : c));
+      await deleteTeacherFromBrowserSupabase(id, targetTeacher?.nip);
       return { success: true, message: res.data.message };
     }
 
@@ -1104,7 +1176,7 @@ export const apiService = {
     });
     if (classUpdated) saveLocalClasses(classes);
 
-    deleteTeacherFromBrowserSupabase(id, targetTeacher?.nip);
+    await deleteTeacherFromBrowserSupabase(id, targetTeacher?.nip);
     return { success: true, message: 'Data guru berhasil dihapus.' };
   },
 
@@ -1114,43 +1186,133 @@ export const apiService = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(classData)
     });
-    if (res.ok && res.data) {
-      return { success: true, class: res.data.class, message: res.data.message };
+    if (res.ok && res.data?.class) {
+      const savedClass = res.data.class;
+      const classes = getLocalClasses().filter(c => c.id !== savedClass.id).map(c =>
+        (savedClass.teacherId && c.teacherId === savedClass.teacherId)
+          ? { ...c, teacherId: undefined, teacherName: undefined }
+          : c
+      );
+      classes.push(savedClass);
+      saveLocalClasses(classes);
+      if (savedClass.teacherId) {
+        saveLocalTeachers(getLocalTeachers().map(t => {
+          if (t.id === savedClass.teacherId) {
+            return { ...t, assignedClassId: savedClass.id, assignedClassName: savedClass.name };
+          }
+          if (t.assignedClassId === savedClass.id) {
+            return { ...t, assignedClassId: undefined, assignedClassName: undefined };
+          }
+          return t;
+        }));
+      }
+      recentLocalClassEdits.set(savedClass.id, { cls: savedClass, updatedAt: Date.now() });
+      localStorage.setItem(STORAGE_KEY_HYDRATED, 'true');
+      await upsertClassToBrowserSupabase(savedClass);
+      return { success: true, class: savedClass, message: res.data.message };
+    }
+    if (res.error && !res.isHtml) {
+      return { success: false, error: res.error };
     }
 
     const classes = getLocalClasses();
+    const teachers = getLocalTeachers();
+    const teacher = classData.teacherId ? teachers.find(t => t.id === classData.teacherId) : undefined;
+    const cleanName = (classData.name || '').trim();
     const newClass: ClassRoom = {
       id: `cls-${Date.now()}`,
-      name: classData.name || '',
-      gradeLevel: classData.gradeLevel || 'X',
-      teacherId: classData.teacherId,
-      teacherName: classData.teacherName,
+      name: cleanName,
+      gradeLevel: normalizeGradeLevel(classData.gradeLevel, cleanName),
+      teacherId: teacher?.id,
+      teacherName: teacher?.name || classData.teacherName,
       studentCount: 0
     };
-    classes.push(newClass);
-    saveLocalClasses(classes);
-    triggerAutoSupabaseSync();
+    const nextClasses = classes.map(c =>
+      (teacher && c.teacherId === teacher.id)
+        ? { ...c, teacherId: undefined, teacherName: undefined }
+        : c
+    );
+    nextClasses.push(newClass);
+    saveLocalClasses(nextClasses);
+    if (teacher) {
+      saveLocalTeachers(teachers.map(t =>
+        t.id === teacher.id
+          ? { ...t, assignedClassId: newClass.id, assignedClassName: newClass.name }
+          : (t.assignedClassId === newClass.id ? { ...t, assignedClassId: undefined, assignedClassName: undefined } : t)
+      ));
+    }
+    recentLocalClassEdits.set(newClass.id, { cls: newClass, updatedAt: Date.now() });
+    await upsertClassToBrowserSupabase(newClass);
 
     return { success: true, class: newClass, message: 'Data kelas berhasil ditambahkan.' };
   },
 
   async updateClass(id: string, classData: Partial<ClassRoom>): Promise<{ success: boolean; class?: ClassRoom; error?: string; message?: string }> {
+    const syncLocalClassChange = (savedClass: ClassRoom) => {
+      const classes = getLocalClasses();
+      const updatedClasses = classes.map(c => {
+        if (c.id === id) return savedClass;
+        if (savedClass.teacherId && c.teacherId === savedClass.teacherId) {
+          return { ...c, teacherId: undefined, teacherName: undefined };
+        }
+        return c;
+      });
+      if (!updatedClasses.some(c => c.id === id)) {
+        updatedClasses.push(savedClass);
+      }
+      saveLocalClasses(updatedClasses);
+
+      const teachers = getLocalTeachers();
+      saveLocalTeachers(teachers.map(t => {
+        if (savedClass.teacherId && t.id === savedClass.teacherId) {
+          return { ...t, assignedClassId: savedClass.id, assignedClassName: savedClass.name };
+        }
+        if (t.assignedClassId === id) {
+          return { ...t, assignedClassId: undefined, assignedClassName: undefined };
+        }
+        return t;
+      }));
+
+      const students = getLocalStudents();
+      saveLocalStudents(students.map(s => s.classId === id ? { ...s, className: savedClass.name } : s));
+
+      const att = getLocalAttendance();
+      saveLocalAttendance(att.map(a => a.classId === id ? { ...a, className: savedClass.name } : a));
+
+      recentLocalClassEdits.set(id, { cls: savedClass, updatedAt: Date.now() });
+      localStorage.setItem(STORAGE_KEY_HYDRATED, 'true');
+    };
+
     const res = await safeFetchJson<{ class?: ClassRoom; message?: string }>(`/api/master/classes/${id}`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(classData)
     });
-    if (res.ok && res.data) {
+    if (res.ok && res.data?.class) {
+      syncLocalClassChange(res.data.class);
+      await upsertClassToBrowserSupabase(res.data.class);
       return { success: true, class: res.data.class, message: res.data.message };
+    }
+    if (res.error && !res.isHtml) {
+      return { success: false, error: res.error };
     }
 
     const classes = getLocalClasses();
     const idx = classes.findIndex(c => c.id === id);
     if (idx !== -1) {
-      classes[idx] = { ...classes[idx], ...classData };
-      saveLocalClasses(classes);
-      triggerAutoSupabaseSync();
-      return { success: true, class: classes[idx], message: 'Data kelas berhasil diperbarui.' };
+      const teachers = getLocalTeachers();
+      const teacher = classData.teacherId ? teachers.find(t => t.id === classData.teacherId) : undefined;
+      const nextName = (classData.name ?? classes[idx].name).trim();
+      const updatedClass: ClassRoom = {
+        ...classes[idx],
+        name: nextName,
+        gradeLevel: normalizeGradeLevel(classData.gradeLevel || classes[idx].gradeLevel, nextName),
+        teacherId: classData.teacherId !== undefined ? (teacher ? teacher.id : undefined) : classes[idx].teacherId,
+        teacherName: classData.teacherId !== undefined ? (teacher ? teacher.name : undefined) : classes[idx].teacherName
+      };
+      syncLocalClassChange(updatedClass);
+      await upsertClassToBrowserSupabase(updatedClass);
+      return { success: true, class: updatedClass, message: 'Data kelas berhasil diperbarui.' };
     }
     return { success: false, error: 'Data kelas tidak ditemukan.' };
   },
@@ -1158,7 +1320,9 @@ export const apiService = {
   async deleteClass(id: string): Promise<{ success: boolean; error?: string; message?: string }> {
     const res = await safeFetchJson<{ message?: string }>(`/api/master/classes/${id}`, { method: 'DELETE' });
     if (res.ok && res.data) {
-      deleteClassFromBrowserSupabase(id);
+      saveLocalClasses(getLocalClasses().filter(c => c.id !== id));
+      saveLocalTeachers(getLocalTeachers().map(t => t.assignedClassId === id ? { ...t, assignedClassId: undefined, assignedClassName: undefined } : t));
+      await deleteClassFromBrowserSupabase(id);
       return { success: true, message: res.data.message };
     }
 
@@ -1194,7 +1358,7 @@ export const apiService = {
     });
     if (teacherUpdated) saveLocalTeachers(teachers);
 
-    deleteClassFromBrowserSupabase(id);
+    await deleteClassFromBrowserSupabase(id);
     return { success: true, message: 'Data kelas berhasil dihapus.' };
   },
 
@@ -2214,6 +2378,7 @@ export const apiService = {
       return { success: true, message: res.data.message };
     }
 
+    localStorage.removeItem(STORAGE_KEY_HYDRATED);
     localStorage.removeItem('app_master_classes');
     localStorage.removeItem('app_master_teachers');
     localStorage.removeItem('app_master_students');

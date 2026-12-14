@@ -3,6 +3,7 @@ import fs from 'fs';
 import path from 'path';
 import { ClassRoom, Teacher, Student, AttendanceRecord, SchoolSettings, BKNote } from '../types';
 import { normalizeDateToYMD } from '../utils/studentAuthHelper';
+import { normalizeGradeLevel, MOCK_DEMO_TEACHER_IDS } from '../utils/dataSync';
 
 export interface SupabaseConfig {
   url: string;
@@ -434,9 +435,9 @@ export async function pushAllToSupabase(data: {
     const classesData = data.classes.map(c => ({
       id: c.id,
       name: c.name,
-      grade_level: c.gradeLevel,
-      teacher_id: c.teacherId || '',
-      teacher_name: c.teacherName || '',
+      grade_level: normalizeGradeLevel(c.gradeLevel, c.name),
+      teacher_id: c.teacherId || null,
+      teacher_name: c.teacherName || null,
       student_count: c.studentCount || 0
     }));
 
@@ -465,8 +466,8 @@ export async function pushAllToSupabase(data: {
       gender: t.gender || 'L',
       username: t.username,
       subject: t.subject || 'Mata Pelajaran',
-      assigned_class_id: t.assignedClassId || '',
-      assigned_class_name: t.assignedClassName || '',
+      assigned_class_id: t.assignedClassId || null,
+      assigned_class_name: t.assignedClassName || null,
       role: t.role || 'guru',
       password: t.password || ''
     }));
@@ -666,14 +667,14 @@ export async function pullAllFromSupabase(): Promise<{
     const classes: ClassRoom[] = (resClasses.data || []).map(c => ({
       id: c.id,
       name: c.name,
-      gradeLevel: c.grade_level || '',
-      teacherId: c.teacher_id,
-      teacherName: c.teacher_name,
+      gradeLevel: normalizeGradeLevel(c.grade_level, c.name),
+      teacherId: c.teacher_id || undefined,
+      teacherName: c.teacher_name || undefined,
       studentCount: c.student_count || 0
     }));
 
     const savedBackup = readLocalDBBackup();
-    const teachers: Teacher[] = (resTeachers.data || []).map(t => {
+    const rawMappedTeachers: Teacher[] = (resTeachers.data || []).map(t => {
       const existing = (savedBackup?.teachers || []).find(l => l.id === t.id || l.nip === t.nip);
       return {
         id: t.id,
@@ -688,6 +689,20 @@ export async function pullAllFromSupabase(): Promise<{
         assignedClassName: t.assigned_class_name || undefined
       };
     });
+
+    const hasRealPulledTeachers = rawMappedTeachers.some(t => t.id && !MOCK_DEMO_TEACHER_IDS.has(t.id));
+    const teachers: Teacher[] = hasRealPulledTeachers
+      ? rawMappedTeachers.filter(t => !MOCK_DEMO_TEACHER_IDS.has(t.id))
+      : rawMappedTeachers;
+
+    if (hasRealPulledTeachers) {
+      classes.forEach(c => {
+        if (c.teacherId && MOCK_DEMO_TEACHER_IDS.has(c.teacherId)) {
+          c.teacherId = undefined;
+          c.teacherName = undefined;
+        }
+      });
+    }
 
     const students: Student[] = (resStudents.data || []).map(s => {
       const existingLocal = (savedBackup?.students || []).find(l => l.id === s.id || l.nisn === s.nisn);
@@ -985,6 +1000,138 @@ export async function upsertAttendanceToSupabase(
     return { success: true, count: payload.length };
   } catch (err: any) {
     console.error('[Supabase Server] Attendance upsert exception:', err);
+    return { success: false, error: err?.message };
+  }
+}
+
+export async function upsertClassToSupabase(cls: ClassRoom): Promise<{ success: boolean; error?: string }> {
+  const supabase = getSupabaseClient();
+  if (!supabase) return { success: false, error: 'Supabase client not initialized' };
+
+  try {
+    const payload = {
+      id: cls.id,
+      name: cls.name,
+      grade_level: normalizeGradeLevel(cls.gradeLevel, cls.name),
+      teacher_id: cls.teacherId || null,
+      teacher_name: cls.teacherName || null,
+      student_count: cls.studentCount || 0
+    };
+
+    const { error } = await supabase.from('classes').upsert([payload], { onConflict: 'id' });
+    if (error) return { success: false, error: error.message };
+
+    // Keep linked students' class_name consistent
+    await supabase.from('students').update({ class_name: cls.name }).eq('class_id', cls.id);
+
+    // Keep linked teachers 1-to-1 consistent
+    if (cls.teacherId) {
+      await supabase
+        .from('teachers')
+        .update({ assigned_class_id: null, assigned_class_name: null })
+        .eq('assigned_class_id', cls.id)
+        .neq('id', cls.teacherId);
+      await supabase
+        .from('teachers')
+        .update({ assigned_class_id: cls.id, assigned_class_name: cls.name })
+        .eq('id', cls.teacherId);
+    } else {
+      await supabase
+        .from('teachers')
+        .update({ assigned_class_id: null, assigned_class_name: null })
+        .eq('assigned_class_id', cls.id);
+    }
+
+    // Keep attendance class_name consistent
+    await supabase.from('attendance').update({ class_name: cls.name }).eq('class_id', cls.id);
+
+    return { success: true };
+  } catch (err: any) {
+    console.error('[Supabase Server] Error upserting class:', err);
+    return { success: false, error: err?.message };
+  }
+}
+
+export async function upsertTeacherToSupabase(teacher: Teacher): Promise<{ success: boolean; error?: string }> {
+  const supabase = getSupabaseClient();
+  if (!supabase) return { success: false, error: 'Supabase client not initialized' };
+
+  try {
+    const payload: any = {
+      id: teacher.id,
+      nip: teacher.nip,
+      name: teacher.name,
+      gender: teacher.gender || 'L',
+      username: teacher.username,
+      subject: teacher.subject || 'Mata Pelajaran',
+      assigned_class_id: teacher.assignedClassId || null,
+      assigned_class_name: teacher.assignedClassName || null,
+      role: teacher.role || 'guru',
+      password: teacher.password || ''
+    };
+
+    let { error } = await supabase.from('teachers').upsert([payload], { onConflict: 'id' });
+    if (error && error.message && (error.message.includes('role') || error.message.includes('password'))) {
+      const { role, password, ...basicPayload } = payload;
+      const retry = await supabase.from('teachers').upsert([basicPayload], { onConflict: 'id' });
+      error = retry.error;
+    }
+    if (error) return { success: false, error: error.message };
+
+    if (teacher.assignedClassId) {
+      await supabase
+        .from('teachers')
+        .update({ assigned_class_id: null, assigned_class_name: null })
+        .eq('assigned_class_id', teacher.assignedClassId)
+        .neq('id', teacher.id);
+      await supabase
+        .from('classes')
+        .update({ teacher_id: teacher.id, teacher_name: teacher.name })
+        .eq('id', teacher.assignedClassId);
+    }
+
+    return { success: true };
+  } catch (err: any) {
+    console.error('[Supabase Server] Error upserting teacher:', err);
+    return { success: false, error: err?.message };
+  }
+}
+
+export async function upsertSettingsToSupabase(s: SchoolSettings): Promise<{ success: boolean; error?: string }> {
+  const supabase = getSupabaseClient();
+  if (!supabase) return { success: false, error: 'Supabase client not initialized' };
+
+  try {
+    const settingsRow = {
+      id: 'default',
+      nama_sekolah: s.namaSekolah,
+      sub_nama_sekolah: s.subNamaSekolah,
+      npsn: s.npsn,
+      nss: s.nss,
+      akreditasi: s.akreditasi,
+      alamat: s.alamat,
+      desa_kelurahan: s.desaKelurahan,
+      kecamatan: s.kecamatan,
+      kabupaten_kota: s.kabupatenKota,
+      provinsi: s.provinsi,
+      kode_pos: s.kodePos,
+      telepon: s.telepon,
+      email: s.email,
+      website: s.website,
+      logo_url: s.logoUrl,
+      nama_kepala_sekolah: s.namaKepalaSekolah,
+      nip_kepala_sekolah: s.nipKepalaSekolah,
+      naungan_yayasan: s.naunganYayasan,
+      jam_masuk: s.jamMasuk,
+      batas_terlambat: s.batasTerlambat,
+      jam_pulang: s.jamPulang,
+      batas_pulang: s.batasPulang
+    };
+    const { error } = await supabase.from('school_settings').upsert([settingsRow], { onConflict: 'id' });
+    if (error) return { success: false, error: error.message };
+    return { success: true };
+  } catch (err: any) {
+    console.error('[Supabase Server] Error upserting settings:', err);
     return { success: false, error: err?.message };
   }
 }

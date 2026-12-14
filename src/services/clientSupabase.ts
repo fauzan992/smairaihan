@@ -1,6 +1,7 @@
 import { createClient, SupabaseClient } from '@supabase/supabase-js';
 import { ClassRoom, Teacher, Student, AttendanceRecord, SchoolSettings, BKNote } from '../types';
 import { normalizeDateToYMD } from '../utils/studentAuthHelper';
+import { normalizeGradeLevel, MOCK_DEMO_TEACHER_IDS } from '../utils/dataSync';
 
 const STORAGE_KEY_URL = 'app_supabase_url';
 const STORAGE_KEY_KEY = 'app_supabase_anon_key';
@@ -424,7 +425,7 @@ export async function pullAllFromBrowser(url: string, anonKey: string): Promise<
     const classes: ClassRoom[] = (rawClasses || []).map((c: any) => ({
       id: c.id,
       name: c.name,
-      gradeLevel: c.grade_level || '10',
+      gradeLevel: normalizeGradeLevel(c.grade_level, c.name),
       teacherId: c.teacher_id || undefined,
       teacherName: c.teacher_name || undefined,
       studentCount: c.student_count || 0
@@ -436,7 +437,7 @@ export async function pullAllFromBrowser(url: string, anonKey: string): Promise<
       if (rawLocal) localTeachersList = JSON.parse(rawLocal);
     } catch (e) {}
 
-    const teachers: Teacher[] = (rawTeachers || []).map((t: any) => {
+    const rawMappedTeachers: Teacher[] = (rawTeachers || []).map((t: any) => {
       const existing = localTeachersList.find(l => l.id === t.id || l.nip === t.nip);
       return {
         id: t.id,
@@ -451,6 +452,20 @@ export async function pullAllFromBrowser(url: string, anonKey: string): Promise<
         assignedClassName: t.assigned_class_name || undefined
       };
     });
+
+    const hasRealPulledTeachers = rawMappedTeachers.some(t => t.id && !MOCK_DEMO_TEACHER_IDS.has(t.id));
+    const teachers: Teacher[] = hasRealPulledTeachers
+      ? rawMappedTeachers.filter(t => !MOCK_DEMO_TEACHER_IDS.has(t.id))
+      : rawMappedTeachers;
+
+    if (hasRealPulledTeachers) {
+      classes.forEach(c => {
+        if (c.teacherId && MOCK_DEMO_TEACHER_IDS.has(c.teacherId)) {
+          c.teacherId = undefined;
+          c.teacherName = undefined;
+        }
+      });
+    }
 
     let localStudentsList: Student[] = [];
     try {
@@ -628,6 +643,53 @@ export async function upsertStudentToBrowserSupabase(student: Student): Promise<
   }
 }
 
+export async function upsertClassToBrowserSupabase(cls: ClassRoom): Promise<{ success: boolean; error?: string }> {
+  const supabase = getBrowserSupabaseClient();
+  if (!supabase) return { success: false, error: 'Klien Supabase tidak aktif' };
+  try {
+    const classPayload = {
+      id: cls.id,
+      name: cls.name,
+      grade_level: normalizeGradeLevel(cls.gradeLevel, cls.name),
+      teacher_id: cls.teacherId || null,
+      teacher_name: cls.teacherName || null,
+      student_count: cls.studentCount || 0
+    };
+
+    const { error: errClass } = await supabase.from('classes').upsert([classPayload], { onConflict: 'id' });
+    if (errClass) return { success: false, error: errClass.message };
+
+    // Keep linked students' class_name consistent
+    await supabase.from('students').update({ class_name: cls.name }).eq('class_id', cls.id);
+
+    // Keep linked teachers 1-to-1 consistent
+    if (cls.teacherId) {
+      await supabase
+        .from('teachers')
+        .update({ assigned_class_id: null, assigned_class_name: null })
+        .eq('assigned_class_id', cls.id)
+        .neq('id', cls.teacherId);
+      await supabase
+        .from('teachers')
+        .update({ assigned_class_id: cls.id, assigned_class_name: cls.name })
+        .eq('id', cls.teacherId);
+    } else {
+      await supabase
+        .from('teachers')
+        .update({ assigned_class_id: null, assigned_class_name: null })
+        .eq('assigned_class_id', cls.id);
+    }
+
+    // Update attendance records class_name for this class_id
+    await supabase.from('attendance').update({ class_name: cls.name }).eq('class_id', cls.id);
+
+    return { success: true };
+  } catch (e: any) {
+    console.warn('Error upserting class to Supabase browser client:', e);
+    return { success: false, error: e?.message };
+  }
+}
+
 export async function upsertTeacherToBrowserSupabase(teacher: Teacher) {
   const supabase = getBrowserSupabaseClient();
   if (!supabase) return;
@@ -649,6 +711,18 @@ export async function upsertTeacherToBrowserSupabase(teacher: Teacher) {
     if (error && error.message && (error.message.includes('role') || error.message.includes('password'))) {
       const { role, password, ...basicPayload } = payload;
       await supabase.from('teachers').upsert(basicPayload, { onConflict: 'id' });
+    }
+
+    if (teacher.assignedClassId) {
+      await supabase
+        .from('teachers')
+        .update({ assigned_class_id: null, assigned_class_name: null })
+        .eq('assigned_class_id', teacher.assignedClassId)
+        .neq('id', teacher.id);
+      await supabase
+        .from('classes')
+        .update({ teacher_id: teacher.id, teacher_name: teacher.name })
+        .eq('id', teacher.assignedClassId);
     }
   } catch (e) {
     console.warn('Error upserting teacher to Supabase browser client:', e);

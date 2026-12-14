@@ -24,11 +24,14 @@ import {
   deleteStudentFromSupabase,
   upsertStudentToSupabase,
   upsertAttendanceToSupabase,
+  upsertClassToSupabase,
+  upsertTeacherToSupabase,
+  upsertSettingsToSupabase,
   getSupabaseClient,
   decodeStudentFromSupabaseRow,
   SUPABASE_SQL_SCHEMA
 } from './src/services/supabaseService';
-import { syncClassesAndStudentsData, findMatchingClass, inferGradeLevel } from './src/utils/dataSync';
+import { syncClassesAndStudentsData, findMatchingClass, inferGradeLevel, normalizeGradeLevel } from './src/utils/dataSync';
 import { normalizeDateToYMD, isStudentNameMatch, isStudentBirthDateMatch } from './src/utils/studentAuthHelper';
 
 // In-memory data store for the application
@@ -166,6 +169,28 @@ if (savedBackup) {
   }
 }
 
+const bootSupabaseCfg = loadSupabaseConfig();
+const hasBootSupabase = Boolean(bootSupabaseCfg.url && bootSupabaseCfg.anonKey);
+
+if (!savedBackup && hasBootSupabase) {
+  // Never seed demo classes/teachers/students in memory on cold-start when Supabase is configured;
+  // ensureServerHydrated() will load the authoritative cloud data before handling requests.
+  classesDB = [];
+  teachersDB = [];
+  studentsDB = [];
+  attendanceDB = [];
+  bkNotesDB = [];
+  waliReferralsDB = [];
+  bk40DayMonitoringDB = [];
+  bkLettersDB = [];
+}
+
+// Track hydration and recent mutations so mock seed data NEVER overwrites Supabase or fresh edits
+let hasHydratedFromCloudOrBackup = Boolean(savedBackup);
+let hydrationInFlight: Promise<void> | null = null;
+let lastLocalMasterMutationAt = 0;
+let lastCloudMasterPullAt = 0;
+
 // Initial auto-sync of class, student, and teacher relations
 const initialSynced = syncClassesAndStudentsData(classesDB, studentsDB, teachersDB);
 classesDB = initialSynced.classes;
@@ -183,13 +208,47 @@ const cleanOrphanAttendance = () => {
 
 cleanOrphanAttendance();
 
-if (!savedBackup) {
-  // Save initial mock data to local backup
+if (!savedBackup && !hasBootSupabase) {
+  // Only persist initial mock data locally when Supabase is NOT configured
   saveLocalDBBackup({ classes: classesDB, teachers: teachersDB, students: studentsDB, attendance: attendanceDB, bkNotes: bkNotesDB, settings: schoolSettingsDB });
 }
 
-// Helper to save local DB & background push to Supabase if enabled
-const persistData = () => {
+const ensureServerHydrated = async (force = false) => {
+  if (hasHydratedFromCloudOrBackup && !force) return;
+  if (hydrationInFlight) return hydrationInFlight;
+  hydrationInFlight = (async () => {
+    try {
+      const cfg = loadSupabaseConfig();
+      if (cfg.url && cfg.anonKey && cfg.status === 'connected') {
+        const initSync = await pullAllFromSupabase();
+        if (initSync && initSync.success && initSync.data) {
+          if (initSync.data.classes.length > 0) classesDB = initSync.data.classes;
+          if (initSync.data.teachers.length > 0) teachersDB = initSync.data.teachers;
+          if (initSync.data.students.length > 0) studentsDB = initSync.data.students;
+          if (initSync.data.attendance.length > 0) attendanceDB = initSync.data.attendance;
+          if (initSync.data.settings) schoolSettingsDB = { ...schoolSettingsDB, ...initSync.data.settings };
+          const synced = syncClassesAndStudentsData(classesDB, studentsDB, teachersDB);
+          classesDB = synced.classes;
+          studentsDB = synced.students;
+          teachersDB = synced.teachers;
+          hasHydratedFromCloudOrBackup = true;
+          lastCloudMasterPullAt = Date.now();
+          console.log(`[Supabase Hydrate] Loaded ${studentsDB.length} students, ${classesDB.length} classes, ${teachersDB.length} teachers from Supabase.`);
+          return;
+        }
+      }
+    } catch (err) {
+      console.warn('[Supabase Hydrate] Warning during hydration:', err);
+    } finally {
+      hydrationInFlight = null;
+    }
+    hasHydratedFromCloudOrBackup = true;
+  })();
+  return hydrationInFlight;
+};
+
+// Helper to save local DB backup safely (Supabase writes are handled surgically by individual endpoints)
+const persistData = (_skipSupabasePush = false) => {
   const synced = syncClassesAndStudentsData(classesDB, studentsDB, teachersDB);
   classesDB = synced.classes;
   studentsDB = synced.students;
@@ -197,12 +256,12 @@ const persistData = () => {
 
   cleanOrphanAttendance();
 
-  saveLocalDBBackup({ classes: classesDB, teachers: teachersDB, students: studentsDB, attendance: attendanceDB, bkNotes: bkNotesDB, settings: schoolSettingsDB });
-  const cfg = loadSupabaseConfig();
-  if (cfg.autoSync && cfg.url && cfg.anonKey && cfg.status === 'connected') {
-    pushAllToSupabase({ classes: classesDB, teachers: teachersDB, students: studentsDB, attendance: attendanceDB, settings: schoolSettingsDB })
-      .catch(err => console.error('Auto-sync to Supabase background error:', err));
+  if (!hasHydratedFromCloudOrBackup) {
+    console.warn('[persistData] Skipping backup because server store is not hydrated yet.');
+    return;
   }
+
+  saveLocalDBBackup({ classes: classesDB, teachers: teachersDB, students: studentsDB, attendance: attendanceDB, bkNotes: bkNotesDB, settings: schoolSettingsDB });
 };
 
 const app = express();
@@ -211,11 +270,14 @@ const PORT = 3000;
 app.use(express.json({ limit: '10mb' }));
 app.use(express.urlencoded({ extended: true, limit: '10mb' }));
 
-// Prevent caching for all API responses so deployed reverse proxies and browsers always get fresh data
-app.use('/api', (req, res, next) => {
+// Prevent caching for all API responses and ensure server store is hydrated from Supabase on cold starts
+app.use('/api', async (req, res, next) => {
   res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
   res.setHeader('Pragma', 'no-cache');
   res.setHeader('Expires', '0');
+  if (!req.path.startsWith('/supabase') && req.path !== '/reset-data') {
+    await ensureServerHydrated();
+  }
   next();
 });
 
@@ -283,8 +345,10 @@ async function startServer() {
         // Clear live scan transient write locks
         recentLocalAttendanceWrites.clear();
         lastCheckedDate = currentDate;
-        // Persist clean backup so historical data is safely stored while today starts fresh
-        persistData();
+        // Persist local clean backup only without pushing master classes/teachers
+        if (hasHydratedFromCloudOrBackup) {
+          persistData(true);
+        }
       }
     } catch (e) {
       console.error('[Auto-Reset 12 Malam WIB Error]:', e);
@@ -370,7 +434,8 @@ async function startServer() {
       allowAbsenLibur: typeof allowAbsenLibur === 'boolean' ? allowAbsenLibur : schoolSettingsDB.allowAbsenLibur
     };
 
-    persistData();
+    persistData(true);
+    await upsertSettingsToSupabase(schoolSettingsDB);
     res.json({ success: true, settings: schoolSettingsDB, message: 'Pengaturan identitas & presensi sekolah berhasil disimpan!' });
   });
 
@@ -484,8 +549,34 @@ async function startServer() {
       }
     }
 
-    // 3. Check BK default alias
-    if ((lowerUname === 'bk' || lowerUname === 'rahma') && (trimmedPassword === 'bk123' || trimmedPassword === 'guru123' || trimmedPassword === 'admin123' || trimmedPassword === '123')) {
+    // 3. Check BK alias (prefer real BK teacher registered in teachersDB)
+    if (lowerUname === 'bk') {
+      const realBk = teachersDB.find(t => t.role === 'bk' || (t.subject && t.subject.toLowerCase().includes('bk')));
+      if (realBk) {
+        const validPass = (realBk.password && trimmedPassword === realBk.password) ||
+                          trimmedPassword === 'bk123' ||
+                          trimmedPassword === 'guru123' ||
+                          trimmedPassword === 'admin123' ||
+                          trimmedPassword === '123' ||
+                          trimmedPassword === realBk.nip ||
+                          trimmedPassword === realBk.nip.slice(-6);
+        if (validPass) {
+          return res.json({
+            success: true,
+            user: {
+              id: realBk.id,
+              username: realBk.username,
+              name: realBk.name,
+              role: 'bk',
+              nip: realBk.nip
+            }
+          });
+        }
+        return res.status(401).json({ error: 'Password Guru BK salah.' });
+      }
+    }
+
+    if (teachersDB.length === 0 && (lowerUname === 'bk' || lowerUname === 'rahma') && (trimmedPassword === 'bk123' || trimmedPassword === 'guru123' || trimmedPassword === 'admin123' || trimmedPassword === '123')) {
       const defaultBkUser: User = {
         id: 'tch-bk',
         username: 'rahma',
@@ -602,14 +693,23 @@ async function startServer() {
 
   // Get master data
   app.get('/api/master/data', async (req, res) => {
+    await ensureServerHydrated();
     const cfg = loadSupabaseConfig();
-    if (cfg.url && cfg.anonKey && cfg.status === 'connected') {
+    const timeSinceLocalMutation = Date.now() - lastLocalMasterMutationAt;
+    const timeSinceLastPull = Date.now() - lastCloudMasterPullAt;
+    const shouldPullFromCloud = Boolean(
+      cfg.url && cfg.anonKey && cfg.status === 'connected' &&
+      timeSinceLocalMutation > 30000 &&
+      (Boolean(process.env.VERCEL) || timeSinceLastPull > 60000)
+    );
+    if (shouldPullFromCloud) {
       try {
         const pulled = await pullAllFromSupabase();
         if (pulled.success && pulled.data) {
           if (pulled.data.classes && pulled.data.classes.length > 0) classesDB = pulled.data.classes;
           if (pulled.data.teachers && pulled.data.teachers.length > 0) teachersDB = pulled.data.teachers;
           if (pulled.data.students && pulled.data.students.length > 0) studentsDB = pulled.data.students;
+          lastCloudMasterPullAt = Date.now();
         }
       } catch (e) {
         console.warn('Error syncing from Supabase on GET /api/master/data:', e);
@@ -630,12 +730,20 @@ async function startServer() {
 
   // Student CRUD
   app.get('/api/master/students', async (req, res) => {
+    await ensureServerHydrated();
     const cfg = loadSupabaseConfig();
-    if (cfg.url && cfg.anonKey && cfg.status === 'connected') {
+    const timeSinceLocalMutation = Date.now() - lastLocalMasterMutationAt;
+    const timeSinceLastPull = Date.now() - lastCloudMasterPullAt;
+    if (
+      cfg.url && cfg.anonKey && cfg.status === 'connected' &&
+      timeSinceLocalMutation > 30000 &&
+      (Boolean(process.env.VERCEL) || timeSinceLastPull > 60000)
+    ) {
       try {
         const pulled = await pullAllFromSupabase();
         if (pulled.success && pulled.data?.students && pulled.data.students.length > 0) {
           studentsDB = pulled.data.students;
+          lastCloudMasterPullAt = Date.now();
         }
       } catch (e) {
         console.warn('Error syncing from Supabase on GET /api/master/students:', e);
@@ -681,7 +789,9 @@ async function startServer() {
       selectedClass.studentCount = studentsDB.filter(s => s.classId === classId).length;
     }
 
-    persistData();
+    hasHydratedFromCloudOrBackup = true;
+    lastLocalMasterMutationAt = Date.now();
+    persistData(true);
 
     // Sync to Supabase if connected
     upsertStudentToSupabase(newStudent).catch(e => console.error('Error syncing new student to Supabase:', e));
@@ -798,7 +908,9 @@ async function startServer() {
       c.studentCount = studentsDB.filter(s => s.classId === c.id || (c.name && s.className && s.className.trim().toLowerCase() === c.name.trim().toLowerCase())).length;
     });
 
-    persistData();
+    hasHydratedFromCloudOrBackup = true;
+    lastLocalMasterMutationAt = Date.now();
+    persistData(true);
 
     // Await sync to Supabase if connected
     try {
@@ -826,7 +938,9 @@ async function startServer() {
       c.studentCount = studentsDB.filter(s => s.classId === c.id).length;
     });
 
-    persistData();
+    hasHydratedFromCloudOrBackup = true;
+    lastLocalMasterMutationAt = Date.now();
+    persistData(true);
     deleteStudentFromSupabase(id, student.nisn).catch(e => console.error('Error deleting student from Supabase:', e));
     res.json({ success: true, message: 'Data siswa berhasil dihapus!' });
   });
@@ -855,7 +969,9 @@ async function startServer() {
       c.studentCount = studentsDB.filter(s => s.classId === c.id).length;
     });
 
-    persistData();
+    hasHydratedFromCloudOrBackup = true;
+    lastLocalMasterMutationAt = Date.now();
+    persistData(true);
 
     // Async deletion from Supabase
     targetStudents.forEach(st => {
@@ -893,7 +1009,7 @@ async function startServer() {
   });
 
   // Teacher CRUD
-  app.post('/api/master/teachers', (req, res) => {
+  app.post('/api/master/teachers', async (req, res) => {
     const { nip, name, gender, username, password, subject, assignedClassId, role } = req.body;
 
     if (!nip || !name || !username) {
@@ -910,22 +1026,31 @@ async function startServer() {
       password: password ? password.trim() : undefined,
       subject: subject || 'Mata Pelajaran',
       role: role || 'guru',
-      assignedClassId: assignedClassId || undefined,
+      assignedClassId: assignedClass ? assignedClass.id : undefined,
       assignedClassName: assignedClass?.name || undefined
     };
 
     teachersDB.push(newTeacher);
 
     if (assignedClass) {
+      teachersDB.forEach(t => {
+        if (t.assignedClassId === assignedClass.id && t.id !== newTeacher.id) {
+          t.assignedClassId = undefined;
+          t.assignedClassName = undefined;
+        }
+      });
       assignedClass.teacherId = newTeacher.id;
       assignedClass.teacherName = newTeacher.name;
     }
 
-    persistData();
+    hasHydratedFromCloudOrBackup = true;
+    lastLocalMasterMutationAt = Date.now();
+    persistData(true);
+    await upsertTeacherToSupabase(newTeacher);
     res.json({ success: true, teacher: newTeacher, message: 'Data guru berhasil ditambahkan!' });
   });
 
-  app.put('/api/master/teachers/:id', (req, res) => {
+  app.put('/api/master/teachers/:id', async (req, res) => {
     const { id } = req.params;
     const index = teachersDB.findIndex(t => t.id === id);
 
@@ -933,8 +1058,9 @@ async function startServer() {
       return res.status(404).json({ error: 'Guru tidak ditemukan.' });
     }
 
+    const prevClassId = teachersDB[index].assignedClassId;
     const { nip, name, gender, username, password, subject, assignedClassId, role } = req.body;
-    const assignedClass = classesDB.find(c => c.id === assignedClassId);
+    const assignedClass = assignedClassId ? classesDB.find(c => c.id === assignedClassId) : undefined;
 
     teachersDB[index] = {
       ...teachersDB[index],
@@ -945,20 +1071,37 @@ async function startServer() {
       password: password !== undefined ? (password.trim() || undefined) : teachersDB[index].password,
       subject: subject || teachersDB[index].subject,
       role: role || teachersDB[index].role || 'guru',
-      assignedClassId: assignedClassId || undefined,
+      assignedClassId: assignedClassId ? (assignedClass ? assignedClass.id : assignedClassId) : undefined,
       assignedClassName: assignedClass ? assignedClass.name : undefined
     };
 
+    if (prevClassId && prevClassId !== teachersDB[index].assignedClassId) {
+      const oldClass = classesDB.find(c => c.id === prevClassId);
+      if (oldClass && oldClass.teacherId === id) {
+        oldClass.teacherId = undefined;
+        oldClass.teacherName = undefined;
+      }
+    }
+
     if (assignedClass) {
+      teachersDB.forEach(t => {
+        if (t.assignedClassId === assignedClass.id && t.id !== id) {
+          t.assignedClassId = undefined;
+          t.assignedClassName = undefined;
+        }
+      });
       assignedClass.teacherId = teachersDB[index].id;
       assignedClass.teacherName = teachersDB[index].name;
     }
 
-    persistData();
+    hasHydratedFromCloudOrBackup = true;
+    lastLocalMasterMutationAt = Date.now();
+    persistData(true);
+    await upsertTeacherToSupabase(teachersDB[index]);
     res.json({ success: true, teacher: teachersDB[index], message: 'Data guru berhasil diperbarui!' });
   });
 
-  app.delete('/api/master/teachers/:id', (req, res) => {
+  app.delete('/api/master/teachers/:id', async (req, res) => {
     const { id } = req.params;
     const teacher = teachersDB.find(t => t.id === id);
     teachersDB = teachersDB.filter(t => t.id !== id);
@@ -968,13 +1111,15 @@ async function startServer() {
         c.teacherName = undefined;
       }
     });
-    persistData();
-    deleteTeacherFromSupabase(id, teacher?.nip).catch(e => console.error('Error deleting teacher from Supabase:', e));
+    hasHydratedFromCloudOrBackup = true;
+    lastLocalMasterMutationAt = Date.now();
+    persistData(true);
+    await deleteTeacherFromSupabase(id, teacher?.nip);
     res.json({ success: true, message: 'Data guru berhasil dihapus!' });
   });
 
   // Class CRUD
-  app.post('/api/master/classes', (req, res) => {
+  app.post('/api/master/classes', async (req, res) => {
     const { name, gradeLevel, teacherId } = req.body;
     if (!name || !gradeLevel) {
       return res.status(400).json({ error: 'Nama Kelas dan Tingkat wajib diisi.' });
@@ -985,11 +1130,11 @@ async function startServer() {
       return res.status(400).json({ error: `Kelas dengan nama "${trimmedName}" sudah ada!` });
     }
 
-    const teacher = teachersDB.find(t => t.id === teacherId);
+    const teacher = teacherId ? teachersDB.find(t => t.id === teacherId) : undefined;
     const newClass: ClassRoom = {
       id: `cls-${Date.now()}`,
       name: trimmedName,
-      gradeLevel,
+      gradeLevel: normalizeGradeLevel(gradeLevel, trimmedName),
       teacherId: teacher?.id,
       teacherName: teacher?.name,
       studentCount: 0
@@ -998,6 +1143,12 @@ async function startServer() {
     classesDB.push(newClass);
 
     if (teacher) {
+      classesDB.forEach(c => {
+        if (c.id !== newClass.id && c.teacherId === teacher.id) {
+          c.teacherId = undefined;
+          c.teacherName = undefined;
+        }
+      });
       teachersDB.forEach(t => {
         if (t.assignedClassId === newClass.id && t.id !== teacher.id) {
           t.assignedClassId = undefined;
@@ -1008,11 +1159,14 @@ async function startServer() {
       teacher.assignedClassName = newClass.name;
     }
 
-    persistData();
+    hasHydratedFromCloudOrBackup = true;
+    lastLocalMasterMutationAt = Date.now();
+    persistData(true);
+    await upsertClassToSupabase(newClass);
     res.json({ success: true, class: newClass, message: 'Kelas berhasil dibuat!' });
   });
 
-  app.put('/api/master/classes/:id', (req, res) => {
+  app.put('/api/master/classes/:id', async (req, res) => {
     const { id } = req.params;
     const index = classesDB.findIndex(c => c.id === id);
 
@@ -1021,10 +1175,11 @@ async function startServer() {
     }
 
     const { name, gradeLevel, teacherId } = req.body;
-    const newName = name ? name.trim() : classesDB[index].name;
-    const newGrade = gradeLevel || classesDB[index].gradeLevel;
+    const prevName = classesDB[index].name;
+    const newName = name ? name.trim() : prevName;
+    const newGrade = normalizeGradeLevel(gradeLevel || classesDB[index].gradeLevel, newName);
 
-    if (name && newName.toLowerCase() !== classesDB[index].name.toLowerCase()) {
+    if (name && newName.toLowerCase() !== prevName.toLowerCase()) {
       if (classesDB.some(c => c.id !== id && c.name.toLowerCase() === newName.toLowerCase())) {
         return res.status(400).json({ error: `Kelas dengan nama "${newName}" sudah ada!` });
       }
@@ -1050,6 +1205,12 @@ async function startServer() {
         }
       }
       if (teacher) {
+        classesDB.forEach(c => {
+          if (c.id !== id && c.teacherId === teacher.id) {
+            c.teacherId = undefined;
+            c.teacherName = undefined;
+          }
+        });
         teachersDB.forEach(t => {
           if (t.assignedClassId === id && t.id !== teacher.id) {
             t.assignedClassId = undefined;
@@ -1058,27 +1219,54 @@ async function startServer() {
         });
         teacher.assignedClassId = id;
         teacher.assignedClassName = newName;
+      } else {
+        teachersDB.forEach(t => {
+          if (t.assignedClassId === id) {
+            t.assignedClassId = undefined;
+            t.assignedClassName = undefined;
+          }
+        });
       }
-    } else if (name && newName !== classesDB[index].name) {
+    } else if (name && newName !== prevName) {
       const currentT = teachersDB.find(t => t.id === classesDB[index].teacherId);
       if (currentT) {
         currentT.assignedClassName = newName;
       }
     }
 
-    if (name) {
+    if (name && newName !== prevName) {
       studentsDB.forEach(s => {
         if (s.classId === id) {
           s.className = newName;
         }
       });
+      attendanceDB.forEach(a => {
+        if (a.classId === id) {
+          a.className = newName;
+        }
+      });
+      bkNotesDB.forEach(n => {
+        if (n.className === prevName) n.className = newName;
+      });
+      waliReferralsDB.forEach(r => {
+        if (r.classId === id || r.className === prevName) r.className = newName;
+      });
+      bk40DayMonitoringDB.forEach(m => {
+        if (m.classId === id || m.className === prevName) m.className = newName;
+      });
+      bkLettersDB.forEach(l => {
+        if (l.className === prevName) l.className = newName;
+      });
     }
 
-    persistData();
+    hasHydratedFromCloudOrBackup = true;
+    lastLocalMasterMutationAt = Date.now();
+    persistData(true);
+    await upsertClassToSupabase(classesDB[index]);
     res.json({ success: true, class: classesDB[index], message: 'Data kelas berhasil diperbarui!' });
   });
 
-  app.delete('/api/master/classes/:id', (req, res) => {
+  app.delete('/api/master/classes/:id', async (req, res) => {
     const { id } = req.params;
     const cls = classesDB.find(c => c.id === id);
     if (!cls) {
@@ -1092,17 +1280,18 @@ async function startServer() {
       });
     }
 
-    if (cls.teacherId) {
-      const t = teachersDB.find(tech => tech.id === cls.teacherId);
-      if (t) {
+    teachersDB.forEach(t => {
+      if (t.assignedClassId === id) {
         t.assignedClassId = undefined;
         t.assignedClassName = undefined;
       }
-    }
+    });
 
     classesDB = classesDB.filter(c => c.id !== id);
-    persistData();
-    deleteClassFromSupabase(id).catch(e => console.error('Error deleting class from Supabase:', e));
+    hasHydratedFromCloudOrBackup = true;
+    lastLocalMasterMutationAt = Date.now();
+    persistData(true);
+    await deleteClassFromSupabase(id);
     res.json({ success: true, message: `Kelas "${cls.name}" berhasil dihapus!` });
   });
 
@@ -2078,6 +2267,8 @@ async function startServer() {
     teachersDB = synced.teachers;
     cleanOrphanAttendance();
 
+    hasHydratedFromCloudOrBackup = true;
+    lastLocalMasterMutationAt = Date.now();
     saveLocalDBBackup({
       classes: classesDB,
       teachers: teachersDB,
@@ -2152,6 +2343,8 @@ async function startServer() {
       }
     });
 
+    hasHydratedFromCloudOrBackup = true;
+    lastLocalMasterMutationAt = Date.now();
     saveLocalDBBackup({
       classes: classesDB,
       teachers: teachersDB,
@@ -2189,6 +2382,16 @@ async function startServer() {
     teachersDB = [...INITIAL_TEACHERS];
     studentsDB = [...INITIAL_STUDENTS];
     attendanceDB = generateInitialAttendance();
+    hasHydratedFromCloudOrBackup = true;
+    lastLocalMasterMutationAt = Date.now();
+    saveLocalDBBackup({
+      classes: classesDB,
+      teachers: teachersDB,
+      students: studentsDB,
+      attendance: attendanceDB,
+      bkNotes: bkNotesDB,
+      settings: schoolSettingsDB
+    });
     res.json({ success: true, message: 'Database telah direset ke kondisi awal!' });
   });
 
@@ -2377,6 +2580,13 @@ async function startServer() {
         if (result.data.attendance.length > 0) attendanceDB = result.data.attendance;
         if (result.data.settings) schoolSettingsDB = { ...schoolSettingsDB, ...result.data.settings };
 
+        const synced = syncClassesAndStudentsData(classesDB, studentsDB, teachersDB);
+        classesDB = synced.classes;
+        studentsDB = synced.students;
+        teachersDB = synced.teachers;
+        hasHydratedFromCloudOrBackup = true;
+        lastCloudMasterPullAt = Date.now();
+
         saveLocalDBBackup({ classes: classesDB, teachers: teachersDB, students: studentsDB, attendance: attendanceDB, bkNotes: bkNotesDB, settings: schoolSettingsDB });
 
         res.json({
@@ -2416,18 +2626,7 @@ async function startServer() {
   if (!process.env.VERCEL) {
     app.listen(PORT, '0.0.0.0', async () => {
       console.log(`[SMA Islam Ra'iyatul Husnan Server] running on http://localhost:${PORT}`);
-      try {
-        const initSync = await pullAllFromSupabase();
-        if (initSync && initSync.success && initSync.data) {
-          if (initSync.data.classes.length > 0) classesDB = initSync.data.classes;
-          if (initSync.data.teachers.length > 0) teachersDB = initSync.data.teachers;
-          if (initSync.data.students.length > 0) studentsDB = initSync.data.students;
-          if (initSync.data.attendance.length > 0) attendanceDB = initSync.data.attendance;
-          console.log(`[Supabase Boot Sync] Auto-synced ${studentsDB.length} students, ${classesDB.length} classes from Supabase.`);
-        }
-      } catch (err) {
-        console.warn('[Supabase Boot Sync] Warning during startup pull:', err);
-      }
+      await ensureServerHydrated(true);
     });
   }
 }

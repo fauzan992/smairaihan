@@ -77,23 +77,54 @@ export function inferGradeLevel(className: string): 'X' | 'XI' | 'XII' {
  * - Recalculates studentCount for each class based on actual connected students.
  * - Syncs teachers' assignedClassId and assignedClassName.
  */
+export function normalizeGradeLevel(gradeLevel?: string, className?: string): 'X' | 'XI' | 'XII' {
+  const g = String(gradeLevel || '').trim().toUpperCase();
+  if (g === 'X' || g === '10' || g === 'KELAS X' || g === 'KELAS 10') return 'X';
+  if (g === 'XI' || g === '11' || g === 'KELAS XI' || g === 'KELAS 11') return 'XI';
+  if (g === 'XII' || g === '12' || g === 'KELAS XII' || g === 'KELAS 12') return 'XII';
+  if (className) return inferGradeLevel(className);
+  return 'X';
+}
+
+export const MOCK_DEMO_TEACHER_IDS = new Set([
+  'tch-1',
+  'tch-2',
+  'tch-3',
+  'tch-4',
+  'tch-5',
+  'tch-bk'
+]);
+
 export function syncClassesAndStudentsData(
   classes: ClassRoom[],
   students: Student[],
   teachers: Teacher[] = []
 ): { classes: ClassRoom[]; students: Student[]; teachers: Teacher[] } {
-  let currentClasses = classes ? [...classes] : [];
-  if (!students || students.length === 0) {
-    return { classes: currentClasses, students: [], teachers: teachers || [] };
-  }
+  const rawTeachers = teachers ? [...teachers] : [];
+  const hasRealTeachers = rawTeachers.some(t => t.id && !MOCK_DEMO_TEACHER_IDS.has(t.id));
+  const filteredTeachers = hasRealTeachers
+    ? rawTeachers.filter(t => !MOCK_DEMO_TEACHER_IDS.has(t.id))
+    : rawTeachers;
+
+  let currentClasses = (classes ? [...classes] : []).map(cls => {
+    if (hasRealTeachers && cls.teacherId && MOCK_DEMO_TEACHER_IDS.has(cls.teacherId)) {
+      return {
+        ...cls,
+        teacherId: undefined,
+        teacherName: undefined
+      };
+    }
+    return cls;
+  });
+  const currentStudents = students ? [...students] : [];
 
   const teacherById = new Map<string, Teacher>();
-  (teachers || []).forEach(t => {
+  filteredTeachers.forEach(t => {
     if (t.id) teacherById.set(t.id, t);
   });
 
   // 1. Sync Students with Classes
-  const syncedStudents: Student[] = students.map(student => {
+  const syncedStudents: Student[] = currentStudents.map(student => {
     let matchedClass = findMatchingClass(student.className, student.classId, currentClasses);
 
     // If student has a specific non-empty className that does not exist in currentClasses, auto-create it!
@@ -126,9 +157,8 @@ export function syncClassesAndStudentsData(
     return student;
   });
 
-  // 2. Sync Classes with Student Count & Teacher Info
+  // 2. Sync Classes with Student Count, Normalized GradeLevel & Authoritative Teacher Info
   const syncedClasses: ClassRoom[] = currentClasses.map(cls => {
-    // Count exact students belonging to this class
     const connectedCount = syncedStudents.filter(
       s => s.classId === cls.id || (cls.name && s.className && s.className.trim().toLowerCase() === cls.name.trim().toLowerCase())
     ).length;
@@ -138,8 +168,11 @@ export function syncClassesAndStudentsData(
 
     if (cls.teacherId && teacherById.has(cls.teacherId)) {
       updatedTeacherName = teacherById.get(cls.teacherId)!.name;
+    } else if (cls.teacherId && filteredTeachers.length > 0 && !teacherById.has(cls.teacherId)) {
+      updatedTeacherId = undefined;
+      updatedTeacherName = undefined;
     } else if (!cls.teacherId && cls.teacherName) {
-      const foundTeacher = teachers.find(
+      const foundTeacher = filteredTeachers.find(
         t => t.name.trim().toLowerCase() === cls.teacherName?.trim().toLowerCase()
       );
       if (foundTeacher) {
@@ -150,25 +183,55 @@ export function syncClassesAndStudentsData(
 
     return {
       ...cls,
+      gradeLevel: normalizeGradeLevel(cls.gradeLevel, cls.name),
       studentCount: connectedCount,
       teacherId: updatedTeacherId,
       teacherName: updatedTeacherName
     };
   });
 
-  // Re-build class map after class update
-  const updatedClassById = new Map<string, ClassRoom>();
-  syncedClasses.forEach(c => updatedClassById.set(c.id, c));
+  // Map authoritative class -> teacher relationships
+  const authoritativeClassByTeacherId = new Map<string, ClassRoom>();
+  syncedClasses.forEach(c => {
+    if (c.teacherId && !authoritativeClassByTeacherId.has(c.teacherId)) {
+      authoritativeClassByTeacherId.set(c.teacherId, c);
+    }
+  });
 
-  // 3. Sync Teachers with Assigned Class Info
-  const syncedTeachers: Teacher[] = (teachers || []).map(teacher => {
+  // 3. Sync Teachers with Assigned Class Info (enforce 1-to-1 integrity)
+  const syncedTeachers: Teacher[] = filteredTeachers.map(teacher => {
+    const authClass = authoritativeClassByTeacherId.get(teacher.id);
+    if (authClass) {
+      return {
+        ...teacher,
+        assignedClassId: authClass.id,
+        assignedClassName: authClass.name
+      };
+    }
+
     let assignedClass = findMatchingClass(teacher.assignedClassName, teacher.assignedClassId, syncedClasses);
-
     if (assignedClass) {
+      // If another teacher is already assigned as authoritative Wali Kelas for this class,
+      // clear the stale duplicate link on this teacher.
+      if (assignedClass.teacherId && assignedClass.teacherId !== teacher.id) {
+        return {
+          ...teacher,
+          assignedClassId: undefined,
+          assignedClassName: undefined
+        };
+      }
       return {
         ...teacher,
         assignedClassId: assignedClass.id,
         assignedClassName: assignedClass.name
+      };
+    }
+
+    if (teacher.assignedClassId || teacher.assignedClassName) {
+      return {
+        ...teacher,
+        assignedClassId: undefined,
+        assignedClassName: undefined
       };
     }
 
