@@ -563,14 +563,8 @@ export async function pushAllToSupabase(data: {
     }));
 
     if (attendanceData.length > 0) {
-      let { error: errAtt } = await supabase.from('attendance').upsert(attendanceData, { onConflict: 'id' });
-      if (errAtt && errAtt.message && (errAtt.message.includes('check_out') || errAtt.message.includes('recorded_by_role'))) {
-        console.warn('Supabase attendance table missing checkout columns. Retrying with basic fields...');
-        const attendanceDataBasic = attendanceData.map(({ check_out_time, check_out_status, check_out_by, recorded_by_role, ...rest }) => rest);
-        const retryAtt = await supabase.from('attendance').upsert(attendanceDataBasic, { onConflict: 'id' });
-        errAtt = retryAtt.error;
-      }
-      if (errAtt) throw new Error(`Tabel attendance: ${errAtt.message}`);
+      const { error: errAtt } = await upsertAttendanceChunks(supabase, attendanceData, 500);
+      if (errAtt) throw new Error(`Tabel attendance: ${errAtt}`);
     }
 
     // 5. School Settings
@@ -625,6 +619,95 @@ export async function pushAllToSupabase(data: {
   }
 }
 
+export async function fetchAllRowsFromSupabase<T = any>(
+  supabase: any,
+  table: string,
+  options?: {
+    pageSize?: number;
+    orderBy?: { column: string; ascending: boolean }[];
+    applyFilters?: (query: any) => any;
+  }
+): Promise<{ data: T[]; error: string | null }> {
+  const pageSize = options?.pageSize || 1000;
+  const orderBy = options?.orderBy || [{ column: 'id', ascending: true }];
+  const allRows: T[] = [];
+  let from = 0;
+
+  while (true) {
+    let query = supabase.from(table).select('*');
+    if (options?.applyFilters) {
+      query = options.applyFilters(query);
+    }
+    for (const ord of orderBy) {
+      query = query.order(ord.column, { ascending: ord.ascending });
+    }
+    const { data, error } = await query.range(from, from + pageSize - 1);
+    if (error) {
+      return { data: allRows, error: error.message || String(error) };
+    }
+    if (!data || data.length === 0) {
+      break;
+    }
+    allRows.push(...(data as T[]));
+    if (data.length < pageSize) {
+      break;
+    }
+    from += pageSize;
+  }
+
+  return { data: allRows, error: null };
+}
+
+export async function fetchAllAttendanceFromSupabase(
+  supabase: any,
+  options?: { minDate?: string; maxDate?: string }
+): Promise<{ data: any[]; error: string | null }> {
+  return fetchAllRowsFromSupabase(supabase, 'attendance', {
+    pageSize: 1000,
+    orderBy: [
+      { column: 'date', ascending: false },
+      { column: 'id', ascending: true }
+    ],
+    applyFilters: (q) => {
+      let filtered = q;
+      if (options?.minDate) filtered = filtered.gte('date', options.minDate);
+      if (options?.maxDate) filtered = filtered.lte('date', options.maxDate);
+      return filtered;
+    }
+  });
+}
+
+async function upsertAttendanceChunks(
+  supabase: any,
+  rows: any[],
+  chunkSize = 500
+): Promise<{ error: string | null }> {
+  let missingExtendedColumns = false;
+  for (let i = 0; i < rows.length; i += chunkSize) {
+    const chunk = rows.slice(i, i + chunkSize);
+    const prepareBasic = (items: any[]) =>
+      items.map(({ check_out_time, check_out_status, check_out_by, recorded_by_role, ...rest }) => rest);
+
+    let payloadChunk = missingExtendedColumns ? prepareBasic(chunk) : chunk;
+    let { error } = await supabase.from('attendance').upsert(payloadChunk, { onConflict: 'id' });
+    if (
+      error &&
+      !missingExtendedColumns &&
+      error.message &&
+      (error.message.includes('check_out') || error.message.includes('recorded_by_role'))
+    ) {
+      console.warn('Supabase attendance table missing checkout columns. Retrying chunk with basic fields...');
+      missingExtendedColumns = true;
+      const retry = await supabase.from('attendance').upsert(prepareBasic(chunk), { onConflict: 'id' });
+      error = retry.error;
+    }
+    if (error) {
+      return { error: error.message || String(error) };
+    }
+  }
+  return { error: null };
+}
+
 // Pull data from Supabase to local store
 export async function pullAllFromSupabase(): Promise<{
   success: boolean;
@@ -660,15 +743,15 @@ export async function pullAllFromSupabase(): Promise<{
     const [resClasses, resTeachers, resStudents, resAtt, resSettings] = await Promise.all([
       supabase.from('classes').select('*'),
       supabase.from('teachers').select('*'),
-      supabase.from('students').select('*'),
-      supabase.from('attendance').select('*'),
+      fetchAllRowsFromSupabase(supabase, 'students', { pageSize: 1000, orderBy: [{ column: 'id', ascending: true }] }),
+      fetchAllAttendanceFromSupabase(supabase),
       supabase.from('school_settings').select('*').maybeSingle()
     ]);
 
     if (resClasses.error) throw new Error(`Classes: ${resClasses.error.message}`);
     if (resTeachers.error) throw new Error(`Teachers: ${resTeachers.error.message}`);
-    if (resStudents.error) throw new Error(`Students: ${resStudents.error.message}`);
-    if (resAtt.error) throw new Error(`Attendance: ${resAtt.error.message}`);
+    if (resStudents.error) throw new Error(`Students: ${resStudents.error}`);
+    if (resAtt.error) throw new Error(`Attendance: ${resAtt.error}`);
 
     const classes: ClassRoom[] = (resClasses.data || []).map(c => ({
       id: c.id,
@@ -1006,16 +1089,10 @@ export async function upsertAttendanceToSupabase(
       } catch {}
     }
 
-    let { error } = await supabase.from('attendance').upsert(payload, { onConflict: 'id' });
-    if (error && error.message && (error.message.includes('check_out') || error.message.includes('recorded_by_role'))) {
-      const basicPayload = payload.map(({ check_out_time, check_out_status, check_out_by, recorded_by_role, ...rest }) => rest);
-      const retry = await supabase.from('attendance').upsert(basicPayload, { onConflict: 'id' });
-      error = retry.error;
-    }
-
+    const { error } = await upsertAttendanceChunks(supabase, payload, 500);
     if (error) {
       console.error('[Supabase Server] Error upserting attendance:', error);
-      return { success: false, error: error.message };
+      return { success: false, error };
     }
 
     return { success: true, count: payload.length };

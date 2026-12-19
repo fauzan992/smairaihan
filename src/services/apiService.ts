@@ -1,6 +1,6 @@
 import { User, Student, Teacher, ClassRoom, AttendanceRecord, AttendanceStatus, UserRole, SchoolSettings, BKNote, BKLetterRecord, BKLetterType, KBMJournalEntry, WaliKelasReferral, BK40DayMonitoring, BKMonitoringLog, BKMonitoringStatus, ReferralStatus } from '../types';
 import { INITIAL_CLASSES, INITIAL_TEACHERS, INITIAL_STUDENTS, generateInitialAttendance, INITIAL_BK_NOTES, generateInitialKBMJournals, INITIAL_WALI_REFERRALS, INITIAL_BK_40_MONITORING } from '../data/mockDatabase';
-import { getStoredSupabaseConfig, isBrowserSupabaseConfigured, pushAllFromBrowser, pullAllFromBrowser, getBrowserSupabaseClient, deleteTeacherFromBrowserSupabase, deleteClassFromBrowserSupabase, deleteStudentFromBrowserSupabase, upsertTeacherToBrowserSupabase, upsertClassToBrowserSupabase, upsertSettingsToBrowserSupabase, upsertStudentToBrowserSupabase, upsertAttendanceToBrowserSupabase, decodeStudentFromSupabaseRow } from './clientSupabase';
+import { getStoredSupabaseConfig, isBrowserSupabaseConfigured, pushAllFromBrowser, pullAllFromBrowser, getBrowserSupabaseClient, deleteTeacherFromBrowserSupabase, deleteClassFromBrowserSupabase, deleteStudentFromBrowserSupabase, upsertTeacherToBrowserSupabase, upsertClassToBrowserSupabase, upsertSettingsToBrowserSupabase, upsertStudentToBrowserSupabase, upsertAttendanceToBrowserSupabase, decodeStudentFromSupabaseRow, fetchAllAttendanceFromBrowserSupabase, safeSaveAttendanceToLocalStorage } from './clientSupabase';
 import { syncClassesAndStudentsData, normalizeGradeLevel, MOCK_DEMO_TEACHER_IDS, isMockDemoStudent, isMockDemoAttendanceRecord, MOCK_DEMO_BK_NOTE_IDS, MOCK_DEMO_BK_LETTER_IDS, MOCK_DEMO_WALI_REFERRAL_IDS, MOCK_DEMO_BK_40_IDS, MOCK_DEMO_KBM_JOURNAL_IDS } from '../utils/dataSync';
 import { normalizeDateToYMD, isStudentNameMatch, isStudentBirthDateMatch, getTodayWibDate, isTodayRecord } from '../utils/studentAuthHelper';
 
@@ -164,7 +164,7 @@ function getLocalAttendance(): AttendanceRecord[] {
     const initial = generateInitialAttendance().filter(a =>
       validNisns.has(a.nisn) || validIds.has(a.studentId) || (a.studentName && validNames.has(a.studentName.trim().toLowerCase()))
     );
-    localStorage.setItem('app_attendance_records', JSON.stringify(initial));
+    safeSaveAttendanceToLocalStorage(initial);
     return initial;
   }
   try {
@@ -174,7 +174,7 @@ function getLocalAttendance(): AttendanceRecord[] {
       return validNisns.has(a.nisn) || validIds.has(a.studentId) || (a.studentName && validNames.has(a.studentName.trim().toLowerCase()));
     });
     if (cleaned.length !== parsed.length) {
-      localStorage.setItem('app_attendance_records', JSON.stringify(cleaned));
+      safeSaveAttendanceToLocalStorage(cleaned);
     }
     return cleaned;
   } catch {
@@ -183,7 +183,7 @@ function getLocalAttendance(): AttendanceRecord[] {
 }
 
 function saveLocalAttendance(data: AttendanceRecord[]) {
-  localStorage.setItem('app_attendance_records', JSON.stringify(data));
+  safeSaveAttendanceToLocalStorage(data);
 }
 
 function getLocalSettings(): SchoolSettings {
@@ -2043,7 +2043,7 @@ export const apiService = {
   },
 
   // Attendance list query
-  async getAttendance(params: { classId?: string; startDate?: string; endDate?: string; nisn?: string; status?: string; search?: string }): Promise<{ records: AttendanceRecord[]; total: number }> {
+  async getAttendance(params: { classId?: string; startDate?: string; endDate?: string; nisn?: string; status?: string; search?: string; forceSync?: boolean }): Promise<{ records: AttendanceRecord[]; total: number }> {
     const query = new URLSearchParams();
     if (params.classId) query.append('classId', params.classId);
     if (params.startDate) query.append('startDate', params.startDate);
@@ -2051,6 +2051,25 @@ export const apiService = {
     if (params.nisn) query.append('nisn', params.nisn);
     if (params.status) query.append('status', params.status);
     if (params.search) query.append('search', params.search);
+    if (params.forceSync) query.append('forceSync', '1');
+
+    const matchesParams = (r: AttendanceRecord) => {
+      if (params.classId && params.classId !== 'all' && r.classId !== params.classId) return false;
+      if (params.nisn && (r.nisn || '').trim() !== params.nisn.trim()) return false;
+      if (params.status && params.status !== 'all' && r.status !== params.status) return false;
+      if (params.startDate && r.date < params.startDate) return false;
+      if (params.endDate && r.date > params.endDate) return false;
+      if (params.search) {
+        const q = params.search.toLowerCase();
+        const hit =
+          (r.studentName || '').toLowerCase().includes(q) ||
+          (r.nisn || '').includes(q) ||
+          (r.className || '').toLowerCase().includes(q);
+        if (!hit) return false;
+      }
+      return true;
+    };
+    const isUnfiltered = !params.classId && !params.startDate && !params.endDate && !params.nisn && !params.status && !params.search;
 
     query.append('_t', String(Date.now()));
     const res = await safeFetchJson<{ records: AttendanceRecord[]; total: number }>(`/api/attendance?${query.toString()}`, {
@@ -2060,9 +2079,9 @@ export const apiService = {
       try {
         const realMode = isRealSchoolStorageMode();
         const serverRecords = (res.data.records || []).filter(r => !(realMode && isMockDemoAttendanceRecord(r)));
-        const localRecords = getLocalAttendance().filter(r => !(realMode && isMockDemoAttendanceRecord(r)));
+        const localRecords = getLocalAttendance().filter(r => !(realMode && isMockDemoAttendanceRecord(r)) && matchesParams(r));
 
-        // Merge records so locally scanned records or recent attendances are preserved
+        // Merge records so locally scanned records or recent attendances are preserved without leaking unrelated dates
         const mergedMap = new Map<string, AttendanceRecord>();
         serverRecords.forEach(r => {
           const cleanNisn = String(r.nisn || '').trim();
@@ -2092,7 +2111,7 @@ export const apiService = {
           return (b.time || '').localeCompare(a.time || '');
         });
 
-        if (!params.classId && !params.startDate && !params.endDate && !params.nisn && !params.status && !params.search) {
+        if (isUnfiltered) {
           saveLocalAttendance(combined);
         }
         return { records: combined, total: combined.length };
@@ -2100,23 +2119,27 @@ export const apiService = {
       return res.data;
     }
 
-    // Fallback: If server endpoint is unreachable, pull directly from browser Supabase if configured
+    // Fallback: If server endpoint is unreachable, pull ALL matching records directly from browser Supabase (paginated past 1,000-row cap)
     if (isBrowserSupabaseConfigured()) {
       try {
         const sbClient = getBrowserSupabaseClient();
         if (sbClient) {
-          const { data: sbAtt } = await sbClient
-            .from('attendance')
-            .select('*')
-            .order('date', { ascending: false })
-            .limit(2000);
+          const { data: sbAtt, error: sbErr } = await fetchAllAttendanceFromBrowserSupabase(sbClient, {
+            minDate: params.startDate,
+            maxDate: params.endDate
+          });
 
-          if (sbAtt && sbAtt.length > 0) {
-            const mapped: AttendanceRecord[] = sbAtt
-              .map((r: any) => ({
-                id: `att-${r.date}-${String(r.nisn || '').trim()}`,
+          if (!sbErr && sbAtt && sbAtt.length > 0) {
+            const realMode = isRealSchoolStorageMode();
+            const dedupMap = new Map<string, AttendanceRecord>();
+            sbAtt.forEach((r: any) => {
+              const cleanNisn = String(r.nisn || '').trim();
+              if (!cleanNisn || !r.date) return;
+              const canonicalId = `att-${r.date}-${cleanNisn}`;
+              const mapped: AttendanceRecord = {
+                id: canonicalId,
                 studentId: r.student_id || '',
-                nisn: String(r.nisn || '').trim(),
+                nisn: cleanNisn,
                 studentName: String(r.student_name || '').trim(),
                 classId: r.class_id || '',
                 className: r.class_name || '',
@@ -2129,10 +2152,25 @@ export const apiService = {
                 checkOutTime: r.check_out_time || '-',
                 checkOutStatus: r.check_out_status || '-',
                 checkOutBy: r.check_out_by || '-'
-              }))
-              .filter(r => !isMockDemoAttendanceRecord(r));
-            saveLocalAttendance(mapped);
-            return { records: mapped, total: mapped.length };
+              };
+              if (realMode && isMockDemoAttendanceRecord(mapped)) return;
+              const key = `${r.date}_${cleanNisn}`;
+              const existing = dedupMap.get(key);
+              if (!existing || r.id === canonicalId) {
+                dedupMap.set(key, mapped);
+              }
+            });
+
+            const allMapped = Array.from(dedupMap.values()).sort((a, b) => {
+              if (b.date !== a.date) return b.date.localeCompare(a.date);
+              return (b.time || '').localeCompare(a.time || '');
+            });
+
+            if (isUnfiltered) {
+              saveLocalAttendance(allMapped);
+            }
+            const filtered = allMapped.filter(matchesParams);
+            return { records: filtered, total: filtered.length };
           }
         }
       } catch (sbErr) {

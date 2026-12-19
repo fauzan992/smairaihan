@@ -29,6 +29,7 @@ import {
   upsertSettingsToSupabase,
   getSupabaseClient,
   decodeStudentFromSupabaseRow,
+  fetchAllAttendanceFromSupabase,
   SUPABASE_SQL_SCHEMA
 } from './src/services/supabaseService';
 import { syncClassesAndStudentsData, findMatchingClass, inferGradeLevel, normalizeGradeLevel, isMockDemoStudent, isMockDemoAttendanceRecord, MOCK_DEMO_BK_NOTE_IDS, MOCK_DEMO_BK_LETTER_IDS, MOCK_DEMO_WALI_REFERRAL_IDS, MOCK_DEMO_BK_40_IDS } from './src/utils/dataSync';
@@ -129,10 +130,15 @@ if (savedBackup) {
 }
 
 // Track hydration and recent mutations so mock seed data NEVER overwrites Supabase or fresh edits
-let hasHydratedFromCloudOrBackup = Boolean(savedBackup);
+const isBackupAttendanceTruncated = Boolean(
+  hasBootSupabase && savedBackup && Array.isArray(savedBackup.attendance) && savedBackup.attendance.length <= 1000
+);
+let hasHydratedFromCloudOrBackup = Boolean(savedBackup) && !isBackupAttendanceTruncated;
 let hydrationInFlight: Promise<void> | null = null;
 let lastLocalMasterMutationAt = 0;
 let lastCloudMasterPullAt = 0;
+let lastFullAttendanceSyncAt = 0;
+let fullAttendanceSyncInFlight: Promise<any[]> | null = null;
 
 // Initial auto-sync of class, student, and teacher relations
 const initialSynced = syncClassesAndStudentsData(classesDB, studentsDB, teachersDB);
@@ -191,7 +197,8 @@ const ensureServerHydrated = async (force = false) => {
           cleanOrphanAttendance();
           hasHydratedFromCloudOrBackup = true;
           lastCloudMasterPullAt = Date.now();
-          console.log(`[Supabase Hydrate] Loaded ${studentsDB.length} students, ${classesDB.length} classes, ${teachersDB.length} teachers from Supabase.`);
+          lastFullAttendanceSyncAt = Date.now();
+          console.log(`[Supabase Hydrate] Loaded ${studentsDB.length} students, ${classesDB.length} classes, ${teachersDB.length} teachers, ${attendanceDB.length} attendance records from Supabase.`);
           return;
         }
       }
@@ -2018,17 +2025,58 @@ async function startServer() {
   // Get attendance records
   app.get('/api/attendance', async (req, res) => {
     // Cross-instance and deployed synchronization:
-    // If Supabase is connected, pull latest records so serverless instances always reflect live scans & manual attendances
+    // Full paginated sync runs when cache is stale (> 120s), truncated (<= 1,000 rows), or forced.
+    // Between full syncs, a fast paginated 7-day incremental sync keeps live scans immediate without discarding history.
     const cfg = loadSupabaseConfig();
     if (cfg.url && cfg.anonKey && cfg.status === 'connected') {
       try {
         const supabase = getSupabaseClient();
         if (supabase) {
-          const { data: remoteAtt, error: attErr } = await supabase
-            .from('attendance')
-            .select('*')
-            .order('date', { ascending: false })
-            .limit(2000);
+          const forceSync = req.query.forceSync === '1' || req.query.forceSync === 'true';
+          const nowTs = Date.now();
+          const needsFullSync =
+            forceSync ||
+            !lastFullAttendanceSyncAt ||
+            nowTs - lastFullAttendanceSyncAt > 120000 ||
+            attendanceDB.length <= 1000;
+
+          let remoteAtt: any[] = [];
+          let attErr: string | null = null;
+
+          if (needsFullSync) {
+            if (!fullAttendanceSyncInFlight) {
+              fullAttendanceSyncInFlight = (async () => {
+                const resAll = await fetchAllAttendanceFromSupabase(supabase);
+                if (resAll.error) {
+                  throw new Error(resAll.error);
+                }
+                return resAll.data;
+              })().finally(() => {
+                fullAttendanceSyncInFlight = null;
+              });
+            }
+            try {
+              remoteAtt = await fullAttendanceSyncInFlight;
+            } catch (fullErr: any) {
+              attErr = fullErr?.message || String(fullErr);
+            }
+          } else {
+            const sevenDaysAgo = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000);
+            let minDateStr: string;
+            try {
+              minDateStr = new Intl.DateTimeFormat('en-CA', {
+                timeZone: 'Asia/Jakarta',
+                year: 'numeric',
+                month: '2-digit',
+                day: '2-digit'
+              }).format(sevenDaysAgo);
+            } catch {
+              minDateStr = sevenDaysAgo.toISOString().split('T')[0];
+            }
+            const resInc = await fetchAllAttendanceFromSupabase(supabase, { minDate: minDateStr });
+            remoteAtt = resInc.data;
+            attErr = resInc.error;
+          }
 
           if (!attErr && remoteAtt && remoteAtt.length > 0) {
             const mappedRemote: AttendanceRecord[] = remoteAtt.map((r: any) => ({
@@ -2049,7 +2097,7 @@ async function startServer() {
               checkOutBy: r.check_out_by || '-'
             }));
 
-            // Merge with in-memory DB: prefer canonical IDs and preserve recent local writes
+            // Merge with in-memory DB: prefer canonical IDs, preserve recent local writes, and NEVER drop older history
             const now = Date.now();
             const map = new Map<string, AttendanceRecord>();
             attendanceDB.forEach(a => {
@@ -2075,6 +2123,22 @@ async function startServer() {
               }
             });
             attendanceDB = Array.from(map.values());
+
+            if (needsFullSync) {
+              lastFullAttendanceSyncAt = Date.now();
+              cleanOrphanAttendance();
+              saveLocalDBBackup({
+                classes: classesDB,
+                teachers: teachersDB,
+                students: studentsDB,
+                attendance: attendanceDB,
+                bkNotes: bkNotesDB,
+                bkLetters: bkLettersDB,
+                waliReferrals: waliReferralsDB,
+                bk40DayMonitoring: bk40DayMonitoringDB,
+                settings: schoolSettingsDB
+              });
+            }
           }
         }
       } catch (sbErr) {
@@ -2575,6 +2639,7 @@ async function startServer() {
         teachersDB = synced.teachers;
         hasHydratedFromCloudOrBackup = true;
         lastCloudMasterPullAt = Date.now();
+        lastFullAttendanceSyncAt = Date.now();
 
         saveLocalDBBackup({
           classes: classesDB,

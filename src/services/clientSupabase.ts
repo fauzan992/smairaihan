@@ -294,14 +294,8 @@ export async function pushAllFromBrowser(url: string, anonKey: string, localData
     });
     const attendanceData = Array.from(dedupAttMap.values());
     if (attendanceData.length > 0) {
-      let { error: errAtt } = await supabase.from('attendance').upsert(attendanceData, { onConflict: 'id' });
-      if (errAtt && errAtt.message && (errAtt.message.includes('check_out') || errAtt.message.includes('recorded_by_role'))) {
-        console.warn('Supabase attendance table missing checkout columns. Retrying with basic fields...');
-        const attendanceDataBasic = attendanceData.map(({ check_out_time, check_out_status, check_out_by, recorded_by_role, ...rest }) => rest);
-        const retryAtt = await supabase.from('attendance').upsert(attendanceDataBasic, { onConflict: 'id' });
-        errAtt = retryAtt.error;
-      }
-      if (errAtt) throw new Error(`Tabel attendance: ${errAtt.message}`);
+      const { error: errAtt } = await upsertBrowserAttendanceChunks(supabase, attendanceData, 500);
+      if (errAtt) throw new Error(`Tabel attendance: ${errAtt}`);
     }
 
     // 5. School Settings
@@ -352,6 +346,124 @@ export async function pushAllFromBrowser(url: string, anonKey: string, localData
   }
 }
 
+export function safeSaveAttendanceToLocalStorage(records: AttendanceRecord[]): void {
+  if (typeof window === 'undefined' || !window.localStorage) return;
+  try {
+    localStorage.setItem('app_attendance_records', JSON.stringify(records));
+    return;
+  } catch (err) {
+    console.warn('localStorage penuh saat menyimpan seluruh riwayat presensi. Menyimpan cache terbaru saja...');
+  }
+
+  // Fallback 1: cache newest 3,000 records (keeps recent history & offline scans safe without QuotaExceededError)
+  const sorted = [...records].sort((a, b) => {
+    if (b.date !== a.date) return (b.date || '').localeCompare(a.date || '');
+    return (b.time || '').localeCompare(a.time || '');
+  });
+  for (const limit of [3000, 1500, 750]) {
+    try {
+      localStorage.setItem('app_attendance_records', JSON.stringify(sorted.slice(0, limit)));
+      return;
+    } catch {
+      // Try smaller cache slice
+    }
+  }
+
+  // Fallback 2: clear oversized attendance cache without breaking the app
+  try {
+    localStorage.removeItem('app_attendance_records');
+  } catch {}
+}
+
+export async function fetchAllBrowserRowsFromSupabase<T = any>(
+  supabase: any,
+  table: string,
+  options?: {
+    pageSize?: number;
+    orderBy?: { column: string; ascending: boolean }[];
+    applyFilters?: (query: any) => any;
+  }
+): Promise<{ data: T[]; error: string | null }> {
+  const pageSize = options?.pageSize || 1000;
+  const orderBy = options?.orderBy || [{ column: 'id', ascending: true }];
+  const allRows: T[] = [];
+  let from = 0;
+
+  while (true) {
+    let query = supabase.from(table).select('*');
+    if (options?.applyFilters) {
+      query = options.applyFilters(query);
+    }
+    for (const ord of orderBy) {
+      query = query.order(ord.column, { ascending: ord.ascending });
+    }
+    const { data, error } = await query.range(from, from + pageSize - 1);
+    if (error) {
+      return { data: allRows, error: error.message || String(error) };
+    }
+    if (!data || data.length === 0) {
+      break;
+    }
+    allRows.push(...(data as T[]));
+    if (data.length < pageSize) {
+      break;
+    }
+    from += pageSize;
+  }
+
+  return { data: allRows, error: null };
+}
+
+export async function fetchAllAttendanceFromBrowserSupabase(
+  supabase: any,
+  options?: { minDate?: string; maxDate?: string }
+): Promise<{ data: any[]; error: string | null }> {
+  return fetchAllBrowserRowsFromSupabase(supabase, 'attendance', {
+    pageSize: 1000,
+    orderBy: [
+      { column: 'date', ascending: false },
+      { column: 'id', ascending: true }
+    ],
+    applyFilters: (q) => {
+      let filtered = q;
+      if (options?.minDate) filtered = filtered.gte('date', options.minDate);
+      if (options?.maxDate) filtered = filtered.lte('date', options.maxDate);
+      return filtered;
+    }
+  });
+}
+
+async function upsertBrowserAttendanceChunks(
+  supabase: any,
+  rows: any[],
+  chunkSize = 500
+): Promise<{ error: string | null }> {
+  let missingExtendedColumns = false;
+  for (let i = 0; i < rows.length; i += chunkSize) {
+    const chunk = rows.slice(i, i + chunkSize);
+    const prepareBasic = (items: any[]) =>
+      items.map(({ check_out_time, check_out_status, check_out_by, recorded_by_role, ...rest }) => rest);
+
+    const payloadChunk = missingExtendedColumns ? prepareBasic(chunk) : chunk;
+    let { error } = await supabase.from('attendance').upsert(payloadChunk, { onConflict: 'id' });
+    if (
+      error &&
+      !missingExtendedColumns &&
+      error.message &&
+      (error.message.includes('check_out') || error.message.includes('recorded_by_role'))
+    ) {
+      console.warn('Supabase attendance table missing checkout columns. Retrying chunk with basic fields...');
+      missingExtendedColumns = true;
+      const retry = await supabase.from('attendance').upsert(prepareBasic(chunk), { onConflict: 'id' });
+      error = retry.error;
+    }
+    if (error) {
+      return { error: error.message || String(error) };
+    }
+  }
+  return { error: null };
+}
+
 // Pull all data directly from browser from Supabase
 export async function pullAllFromBrowser(url: string, anonKey: string): Promise<{
   success: boolean;
@@ -376,11 +488,14 @@ export async function pullAllFromBrowser(url: string, anonKey: string): Promise<
     const { data: rawTeachers, error: errTeachers } = await supabase.from('teachers').select('*');
     if (errTeachers) throw new Error(`Teachers: ${errTeachers.message}`);
 
-    const { data: rawStudents, error: errStudents } = await supabase.from('students').select('*');
-    if (errStudents) throw new Error(`Students: ${errStudents.message}`);
+    const { data: rawStudents, error: errStudents } = await fetchAllBrowserRowsFromSupabase(supabase, 'students', {
+      pageSize: 1000,
+      orderBy: [{ column: 'id', ascending: true }]
+    });
+    if (errStudents) throw new Error(`Students: ${errStudents}`);
 
-    const { data: rawAtt, error: errAtt } = await supabase.from('attendance').select('*');
-    if (errAtt) throw new Error(`Attendance: ${errAtt.message}`);
+    const { data: rawAtt, error: errAtt } = await fetchAllAttendanceFromBrowserSupabase(supabase);
+    if (errAtt) throw new Error(`Attendance: ${errAtt}`);
 
     // Pull school settings if available
     try {
@@ -499,16 +614,26 @@ export async function pullAllFromBrowser(url: string, anonKey: string): Promise<
       checkOutStatus: a.check_out_status || undefined,
       checkOutBy: a.check_out_by || undefined
     }));
-    const attendance: AttendanceRecord[] = hasRealPulledStudents
-      ? rawMappedAttendance.filter(a => !isMockDemoAttendanceRecord(a))
-      : rawMappedAttendance;
+    const dedupAtt = new Map<string, AttendanceRecord>();
+    rawMappedAttendance.forEach(a => {
+      if (hasRealPulledStudents && isMockDemoAttendanceRecord(a)) return;
+      const cleanNisn = String(a.nisn || '').trim();
+      if (!cleanNisn || !a.date) return;
+      const key = `${a.date}_${cleanNisn}`;
+      const canonicalId = `att-${a.date}-${cleanNisn}`;
+      const existing = dedupAtt.get(key);
+      if (!existing || a.id === canonicalId) {
+        dedupAtt.set(key, { ...a, id: canonicalId, nisn: cleanNisn });
+      }
+    });
+    const attendance: AttendanceRecord[] = Array.from(dedupAtt.values());
 
     const nowIso = new Date().toISOString();
     localStorage.setItem(STORAGE_KEY_LAST_SYNC, nowIso);
     localStorage.setItem('app_master_classes', JSON.stringify(classes));
     localStorage.setItem('app_master_teachers', JSON.stringify(teachers));
     localStorage.setItem('app_master_students', JSON.stringify(students));
-    localStorage.setItem('app_attendance_records', JSON.stringify(attendance));
+    safeSaveAttendanceToLocalStorage(attendance);
 
     return {
       success: true,
