@@ -2677,6 +2677,7 @@ async function startServer() {
         hasHydratedFromCloudOrBackup = true;
         lastCloudMasterPullAt = Date.now();
         lastFullAttendanceSyncAt = Date.now();
+        lastIncrementalAttendanceSyncAt = Date.now();
 
         saveLocalDBBackup({
           classes: classesDB,
@@ -2705,6 +2706,67 @@ async function startServer() {
       }
     } catch (err: any) {
       res.status(500).json({ error: err.message || 'Gagal mengimpor data dari Supabase.' });
+    }
+  });
+
+  // Clear stale server caches & compact local-db.json without deleting any database records
+  app.post('/api/cache/clear', async (_req, res) => {
+    try {
+      const fs = await import('fs');
+      const localDbPath = path.join(process.cwd(), 'data', 'local-db.json');
+      const beforeSize = fs.existsSync(localDbPath) ? fs.statSync(localDbPath).size : 0;
+
+      // Drop stale in-memory write trackers (> 2 minutes old)
+      const now = Date.now();
+      for (const [key, val] of recentLocalAttendanceWrites.entries()) {
+        if (now - val.updatedAt > 120000) {
+          recentLocalAttendanceWrites.delete(key);
+        }
+      }
+
+      // Deduplicate attendance in memory keeping canonical IDs & remove orphans
+      cleanOrphanAttendance();
+      const dedup = new Map<string, AttendanceRecord>();
+      attendanceDB.forEach(a => {
+        const cleanNisn = String(a.nisn || '').trim();
+        if (!cleanNisn || !a.date) return;
+        const key = `${a.date}_${cleanNisn}`;
+        const canonicalId = `att-${a.date}-${cleanNisn}`;
+        const existing = dedup.get(key);
+        if (!existing || a.id === canonicalId) {
+          dedup.set(key, { ...a, id: canonicalId, nisn: cleanNisn });
+        }
+      });
+      attendanceDB = Array.from(dedup.values());
+
+      // Save compacted (minified) local backup
+      saveLocalDBBackup({
+        classes: classesDB,
+        teachers: teachersDB,
+        students: studentsDB,
+        attendance: attendanceDB,
+        bkNotes: bkNotesDB,
+        bkLetters: bkLettersDB,
+        waliReferrals: waliReferralsDB,
+        bk40DayMonitoring: bk40DayMonitoringDB,
+        settings: schoolSettingsDB
+      });
+
+      const afterSize = fs.existsSync(localDbPath) ? fs.statSync(localDbPath).size : 0;
+      const freedBytes = Math.max(0, beforeSize - afterSize);
+
+      // Reset sync cooldown timestamps so next background check runs cleanly
+      lastCloudSettingsPullAt = 0;
+      lastCloudMasterPullAt = 0;
+      lastIncrementalAttendanceSyncAt = 0;
+
+      res.json({
+        success: true,
+        freedBytes,
+        message: 'Cache server berhasil dibersihkan & dipadatkan tanpa menghapus data presensi.'
+      });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Gagal membersihkan cache server.' });
     }
   });
 

@@ -137,10 +137,10 @@ export function saveLocalDBBackup(data: {
 }) {
   try {
     ensureDataDir();
-    fs.writeFileSync(LOCAL_DB_PATH, JSON.stringify(data, null, 2), 'utf-8');
+    fs.writeFileSync(LOCAL_DB_PATH, JSON.stringify(data), 'utf-8');
   } catch (err) {
     try {
-      fs.writeFileSync(FALLBACK_LOCAL_DB_PATH, JSON.stringify(data, null, 2), 'utf-8');
+      fs.writeFileSync(FALLBACK_LOCAL_DB_PATH, JSON.stringify(data), 'utf-8');
     } catch (fallbackErr) {
       console.error('Error saving local db backup:', err, fallbackErr);
     }

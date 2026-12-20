@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { Database, CheckCircle2, AlertCircle, RefreshCw, Upload, Download, Copy, ExternalLink, Key, Link as LinkIcon, Server } from 'lucide-react';
+import { Database, CheckCircle2, AlertCircle, RefreshCw, Upload, Download, Copy, ExternalLink, Key, Link as LinkIcon, Server, Trash2 } from 'lucide-react';
 import {
   getStoredSupabaseConfig,
   setStoredSupabaseConfig,
@@ -347,6 +347,20 @@ export const SupabaseManager: React.FC<SupabaseManagerProps> = ({ onRefreshMaste
     }
   };
 
+  const handleClearCache = async () => {
+    setIsLoading(true);
+    setStatusMessage({ type: 'info', text: 'Membersihkan cache browser dan memadatkan cache server...' });
+    try {
+      const res = await apiService.clearPerformanceCaches();
+      setStatusMessage({ type: 'success', text: res.message });
+      if (onRefreshMasterData) onRefreshMasterData();
+    } catch (err: any) {
+      setStatusMessage({ type: 'error', text: `Gagal membersihkan cache: ${err.message}` });
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
   const handleCopySql = () => {
     navigator.clipboard.writeText(sqlSchema);
     setCopiedSql(true);
@@ -472,7 +486,7 @@ export const SupabaseManager: React.FC<SupabaseManagerProps> = ({ onRefreshMaste
       </form>
 
       {/* Actions Section */}
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
         {/* Push */}
         <div className="p-5 bg-emerald-50/50 border border-emerald-200/80 rounded-2xl flex flex-col justify-between space-y-3">
           <div>
@@ -514,6 +528,28 @@ export const SupabaseManager: React.FC<SupabaseManagerProps> = ({ onRefreshMaste
           >
             {isLoading ? <RefreshCw className="w-4 h-4 animate-spin" /> : <Download className="w-4 h-4" />}
             Pull Data dari Supabase
+          </button>
+        </div>
+
+        {/* Clear Cache */}
+        <div className="p-5 bg-amber-50/60 border border-amber-200/90 rounded-2xl flex flex-col justify-between space-y-3">
+          <div>
+            <h4 className="text-xs font-extrabold text-amber-950 flex items-center gap-2">
+              <Trash2 className="w-4 h-4 text-amber-600" />
+              Bersihkan Cache Aplikasi
+            </h4>
+            <p className="text-[11px] text-slate-600 mt-1 leading-relaxed">
+              Hapus cache browser & padatkan cache server agar performa tetap ringan tanpa menghapus data database.
+            </p>
+          </div>
+
+          <button
+            onClick={handleClearCache}
+            disabled={isLoading}
+            className="w-full py-2.5 bg-amber-600 hover:bg-amber-500 text-white rounded-xl text-xs font-bold shadow-xs transition-all flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
+          >
+            {isLoading ? <RefreshCw className="w-4 h-4 animate-spin" /> : <Trash2 className="w-4 h-4" />}
+            Bersihkan Cache
           </button>
         </div>
       </div>

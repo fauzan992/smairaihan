@@ -72,6 +72,7 @@ export default function App() {
   };
 
   useEffect(() => {
+    apiService.pruneBloatedBrowserCache();
     loadAppData(true);
 
     // Midnight 12 AM auto-refresh watcher: when day rolls over at 00:00:00 WIB, refresh application data

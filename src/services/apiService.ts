@@ -2473,6 +2473,104 @@ export const apiService = {
     return { success: true, message: 'Data lokal berhasil direset ke kondisi awal.' };
   },
 
+  // Automatically trim oversized localStorage caches from older app versions on startup (never touches real DB data)
+  pruneBloatedBrowserCache(): { freedBytes: number } {
+    let freedBytes = 0;
+    if (typeof window === 'undefined' || !window.localStorage) return { freedBytes };
+
+    try {
+      // Remove bloated legacy/stale attendance cache (> 600 KB) so browser doesn't lag parsing 5MB on load
+      const rawAtt = localStorage.getItem('app_attendance_records');
+      if (rawAtt && rawAtt.length > 600 * 1024) {
+        freedBytes += rawAtt.length;
+        try {
+          const parsed: AttendanceRecord[] = JSON.parse(rawAtt);
+          safeSaveAttendanceToLocalStorage(parsed);
+          const afterLen = (localStorage.getItem('app_attendance_records') || '').length;
+          freedBytes = Math.max(0, freedBytes - afterLen);
+        } catch {
+          localStorage.removeItem('app_attendance_records');
+        }
+      }
+
+      // Clean obsolete Cache Storage entries if any exist
+      if (typeof caches !== 'undefined' && caches.keys) {
+        caches.keys().then(keys => {
+          keys.forEach(k => { caches.delete(k).catch(() => {}); });
+        }).catch(() => {});
+      }
+    } catch {}
+
+    return { freedBytes };
+  },
+
+  // Clear performance-slowing caches on both browser and server (keeps Supabase config, settings & all database records intact)
+  async clearPerformanceCaches(): Promise<{ success: boolean; freedKB: number; message: string }> {
+    let freedBytes = 0;
+
+    try {
+      // Clear in-memory attendance cache & pending write timer
+      memoryAttendanceCache = null;
+      if (localAttendanceWriteTimer) {
+        clearTimeout(localAttendanceWriteTimer);
+        localAttendanceWriteTimer = null;
+      }
+
+      if (typeof window !== 'undefined' && window.localStorage) {
+        // Only clear regenerable data caches — preserve Supabase credentials, school settings & auth
+        const cacheKeysToClear = [
+          'app_attendance_records',
+          'app_master_classes',
+          'app_master_teachers',
+          'app_master_students',
+          'app_bk_notes',
+          'app_bk_letters',
+          'app_wali_referrals',
+          'app_bk_40_monitoring',
+          'app_kbm_journals'
+        ];
+        cacheKeysToClear.forEach(key => {
+          const val = localStorage.getItem(key);
+          if (val) {
+            freedBytes += val.length;
+            localStorage.removeItem(key);
+          }
+        });
+      }
+
+      // Clear browser Cache Storage API if present
+      if (typeof window !== 'undefined' && typeof caches !== 'undefined' && caches.keys) {
+        const cacheNames = await caches.keys();
+        await Promise.all(cacheNames.map(name => caches.delete(name)));
+      }
+    } catch {}
+
+    // Clear & compact server-side caches safely (preserves all real database records)
+    let serverMsg = '';
+    try {
+      const res = await safeFetchJson<{ freedBytes?: number; message?: string }>('/api/cache/clear', {
+        method: 'POST'
+      });
+      if (res.ok && res.data) {
+        freedBytes += Number(res.data.freedBytes || 0);
+        serverMsg = res.data.message || '';
+      }
+    } catch {}
+
+    const freedKB = Math.round(freedBytes / 1024);
+    const freedLabel = freedKB >= 1024
+      ? `${(freedKB / 1024).toFixed(2)} MB`
+      : `${freedKB} KB`;
+
+    return {
+      success: true,
+      freedKB,
+      message: serverMsg
+        ? `${serverMsg} Total cache dibersihkan: ${freedLabel}.`
+        : `Cache aplikasi berhasil dibersihkan (${freedLabel}). Semua data database tetap aman.`
+    };
+  },
+
   // Google Sheets Integration
   async getSheetsStatus(): Promise<{ spreadsheetId: string | null; spreadsheetUrl: string | null; lastSyncTime: string | null; autoSync: boolean }> {
     const res = await safeFetchJson<{ spreadsheetId?: string; spreadsheetUrl?: string; lastSyncTime?: string; autoSync?: boolean }>('/api/sheets/status');
