@@ -195,7 +195,7 @@ function saveLocalAttendance(data: AttendanceRecord[]) {
   localAttendanceWriteTimer = setTimeout(() => {
     localAttendanceWriteTimer = null;
     safeSaveAttendanceToLocalStorage(data);
-  }, 0);
+  }, 400);
 }
 
 function getLocalSettings(): SchoolSettings {
@@ -1955,15 +1955,10 @@ export const apiService = {
           filteredLocal.unshift(canonicalRecord);
           saveLocalAttendance(filteredLocal);
 
-          // Dispatch event immediately so all open components know student is recorded
+          // Dispatch event immediately so all open components update in-place without reloading 13k+ records
           window.dispatchEvent(new CustomEvent('app:attendance-updated', { detail: canonicalRecord }));
-
-          // Non-blocking browser Supabase sync to never stall the scanner camera loop
-          upsertAttendanceToBrowserSupabase(canonicalRecord).catch(sbErr => {
-            console.warn('Notice syncing scan to Supabase browser client:', sbErr);
-          });
         } catch (sbErr) {
-          console.warn('Notice syncing scan to Supabase browser client:', sbErr);
+          console.warn('Notice updating local attendance cache on scan:', sbErr);
         }
       }
       return { success: true, record: res.data.record, student: res.data.student, message: res.data.message };

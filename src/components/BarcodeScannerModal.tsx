@@ -73,6 +73,8 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
   const lastScannedCodeRef = useRef<{ code: string; timestamp: number } | null>(null);
   const isProcessingRef = useRef<boolean>(false);
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const audioCtxRef = useRef<AudioContext | null>(null);
+  const didScanRef = useRef<boolean>(false);
 
   // Derived available classes for filtering
   const availableClasses = Array.from(
@@ -112,26 +114,47 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
     if (document.fullscreenElement) {
       document.exitFullscreen().catch(() => {});
     }
+    if (didScanRef.current && onSuccessScan) {
+      didScanRef.current = false;
+      onSuccessScan();
+    }
     if (onClose) {
       onClose();
     }
   };
 
-  // Play audio beep on successful scan
+  const getAudioContext = (): AudioContext | null => {
+    try {
+      if (!audioCtxRef.current || audioCtxRef.current.state === 'closed') {
+        const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
+        if (!AudioCtx) return null;
+        audioCtxRef.current = new AudioCtx();
+      }
+      if (audioCtxRef.current.state === 'suspended') {
+        audioCtxRef.current.resume().catch(() => {});
+      }
+      return audioCtxRef.current;
+    } catch {
+      return null;
+    }
+  };
+
+  // Play audio beep on successful scan (reuses AudioContext for zero lag)
   const playBeepSuccess = () => {
     try {
-      const audioCtx = new (window.AudioContext || (window as any).webkitAudioContext)();
+      const audioCtx = getAudioContext();
+      if (!audioCtx) return;
       const osc = audioCtx.createOscillator();
       const gain = audioCtx.createGain();
       osc.type = 'sine';
-      osc.frequency.setValueAtTime(880, audioCtx.currentTime); // High pitch 880Hz
+      osc.frequency.setValueAtTime(880, audioCtx.currentTime);
       gain.gain.setValueAtTime(0.15, audioCtx.currentTime);
-      gain.gain.exponentialRampToValueAtTime(0.00001, audioCtx.currentTime + 0.25);
+      gain.gain.exponentialRampToValueAtTime(0.00001, audioCtx.currentTime + 0.18);
       osc.connect(gain);
       gain.connect(audioCtx.destination);
       osc.start();
-      osc.stop(audioCtx.currentTime + 0.25);
-    } catch (e) {
+      osc.stop(audioCtx.currentTime + 0.18);
+    } catch {
       // Audio fallback
     }
   };
@@ -139,18 +162,19 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
   // Play audio warning on duplicate scan
   const playBeepWarning = () => {
     try {
-      const audioCtx = new (window.AudioContext || (window as any).webkitAudioContext)();
+      const audioCtx = getAudioContext();
+      if (!audioCtx) return;
       const osc = audioCtx.createOscillator();
       const gain = audioCtx.createGain();
       osc.type = 'sawtooth';
       osc.frequency.setValueAtTime(350, audioCtx.currentTime);
       gain.gain.setValueAtTime(0.2, audioCtx.currentTime);
-      gain.gain.exponentialRampToValueAtTime(0.00001, audioCtx.currentTime + 0.4);
+      gain.gain.exponentialRampToValueAtTime(0.00001, audioCtx.currentTime + 0.35);
       osc.connect(gain);
       gain.connect(audioCtx.destination);
       osc.start();
-      osc.stop(audioCtx.currentTime + 0.4);
-    } catch (e) {
+      osc.stop(audioCtx.currentTime + 0.35);
+    } catch {
       // Audio fallback
     }
   };
@@ -306,11 +330,51 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
         sNisn.replace(/^0+/, '') === cleanNisn.replace(/^0+/, '');
     });
 
-    // 3. Process scan / manual attendance via API
+    // 3. Process scan / manual attendance via API with instant optimistic feedback
     isProcessingRef.current = true;
-    setLoading(true);
     setErrorMsg(null);
     setWarningMsg(null);
+
+    const prevEntry = scannedMap.get(cleanNisn);
+    const optimisticTime = (() => {
+      try {
+        return new Intl.DateTimeFormat('id-ID', {
+          timeZone: 'Asia/Jakarta',
+          hour: '2-digit',
+          minute: '2-digit',
+          second: '2-digit',
+          hour12: false
+        }).format(new Date()).replace(/\./g, ':');
+      } catch {
+        return new Date().toTimeString().split(' ')[0];
+      }
+    })();
+
+    const appliedOptimistic = Boolean(matchedStudent);
+    if (appliedOptimistic && matchedStudent) {
+      playBeepSuccess();
+      setScannedMap(prev => {
+        const updated = new Map(prev);
+        updated.set(cleanNisn, {
+          studentName: matchedStudent.name,
+          className: matchedStudent.className,
+          status: statusToUse,
+          time: optimisticTime
+        });
+        setTotalScannedCount(updated.size);
+        return updated;
+      });
+      setScanResult({
+        studentName: matchedStudent.name,
+        nisn: matchedStudent.nisn,
+        className: matchedStudent.className,
+        status: statusToUse,
+        time: optimisticTime
+      });
+      setManualNisn('');
+    } else {
+      setLoading(true);
+    }
 
     try {
       const effectiveNotes = notes.trim() || (isManualAction ? 'Absensi Manual' : '');
@@ -327,20 +391,21 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
       );
 
       if (res.success && (res.student || matchedStudent) && res.record) {
-        playBeepSuccess();
+        if (!appliedOptimistic) {
+          playBeepSuccess();
+        }
         const studentInfo = res.student || matchedStudent!;
+        didScanRef.current = true;
 
-        // Update local scanned map
-        const newRecord = {
-          studentName: studentInfo.name,
-          className: studentInfo.className,
-          status: res.record.status,
-          time: res.record.time
-        };
-
+        // Reconcile with authoritative server timestamp & status
         setScannedMap(prev => {
           const updated = new Map(prev);
-          updated.set(cleanNisn, newRecord);
+          updated.set(cleanNisn, {
+            studentName: studentInfo.name,
+            className: studentInfo.className,
+            status: res.record!.status,
+            time: res.record!.time
+          });
           setTotalScannedCount(updated.size);
           return updated;
         });
@@ -353,13 +418,34 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
           time: res.record.time
         });
 
-        setManualNisn('');
-        if (onSuccessScan) onSuccessScan();
+        if (!appliedOptimistic) setManualNisn('');
+        // App.tsx updates state immediately via 'app:attendance-updated' event — no full 13k-row reload needed per scan!
       } else {
+        // Rollback optimistic UI if server rejected the scan
+        if (appliedOptimistic) {
+          setScannedMap(prev => {
+            const updated = new Map(prev);
+            if (prevEntry) updated.set(cleanNisn, prevEntry);
+            else updated.delete(cleanNisn);
+            setTotalScannedCount(updated.size);
+            return updated;
+          });
+          setScanResult(null);
+        }
         playBeepWarning();
         setErrorMsg(res.error || 'Gagal memproses presensi siswa.');
       }
     } catch (err: any) {
+      if (appliedOptimistic) {
+        setScannedMap(prev => {
+          const updated = new Map(prev);
+          if (prevEntry) updated.set(cleanNisn, prevEntry);
+          else updated.delete(cleanNisn);
+          setTotalScannedCount(updated.size);
+          return updated;
+        });
+        setScanResult(null);
+      }
       playBeepWarning();
       setErrorMsg(err.message || 'Terjadi kesalahan sistem saat memproses presensi.');
     } finally {

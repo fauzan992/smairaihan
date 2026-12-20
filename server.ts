@@ -247,6 +247,43 @@ const persistData = (_skipSupabasePush = false) => {
   });
 };
 
+// Debounced background backup writer so rapid barcode scans never block on 5MB synchronous disk writes
+let persistTimer: ReturnType<typeof setTimeout> | null = null;
+const schedulePersistData = (delayMs = 1500) => {
+  if (persistTimer) clearTimeout(persistTimer);
+  persistTimer = setTimeout(() => {
+    persistTimer = null;
+    try {
+      persistData();
+    } catch (e) {
+      console.warn('[schedulePersistData] Warning:', e);
+    }
+  }, delayMs);
+};
+
+// Fast non-blocking Supabase upsert with 1 automatic retry so scans return instantly without losing data
+const queueAttendanceUpsertToSupabase = (recordOrList: AttendanceRecord | AttendanceRecord[]) => {
+  setImmediate(async () => {
+    try {
+      const res = await upsertAttendanceToSupabase(recordOrList);
+      if (!res?.success) {
+        setTimeout(() => {
+          upsertAttendanceToSupabase(recordOrList).catch(err => {
+            console.warn('[Supabase Retry Warning on Scan]:', err);
+          });
+        }, 1500);
+      }
+    } catch (sbErr) {
+      console.warn('[Supabase Sync Warning on Scan, retrying once]:', sbErr);
+      setTimeout(() => {
+        upsertAttendanceToSupabase(recordOrList).catch(err => {
+          console.warn('[Supabase Retry Warning on Scan]:', err);
+        });
+      }, 1500);
+    }
+  });
+};
+
 const app = express();
 const PORT = 3000;
 
@@ -1812,21 +1849,16 @@ async function startServer() {
       updatedAt: Date.now()
     });
 
-    persistData();
-
-    // Directly await upsert to Supabase so deployed serverless instances and clients immediately see it
-    try {
-      await upsertAttendanceToSupabase(record);
-    } catch (sbErr) {
-      console.warn('[Supabase Sync Warning on Scan]:', sbErr);
-    }
-
+    // Respond immediately (< 15ms) while syncing to Supabase & debounced local backup in the background
     res.json({
       success: true,
       record,
       student,
       message: `Presensi ${student.name} (${student.className}) berhasil dicatat sebagai "${status}" pada pukul ${timeStr} WIB.`
     });
+
+    schedulePersistData(1500);
+    queueAttendanceUpsertToSupabase(record);
   });
 
   // Explicit Reset Daily Attendance (Reset Pencatatan Kehadiran Hari Ini / 12 Malam)

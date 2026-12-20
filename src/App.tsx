@@ -86,7 +86,32 @@ export default function App() {
       }
     }, 15000);
 
-    return () => clearInterval(midnightInterval);
+    const handleAttendanceUpdated = (e: Event) => {
+      const rec = (e as CustomEvent<AttendanceRecord>).detail;
+      if (!rec) return;
+      const cleanNisn = String(rec.nisn || '').trim();
+      if (!cleanNisn || !rec.date) return;
+      setAttendanceRecords(prev => {
+        const filtered = prev.filter(
+          r => !((r.nisn || '').trim() === cleanNisn && r.date === rec.date)
+        );
+        return [rec, ...filtered];
+      });
+    };
+
+    const handleDailyReset = (e: Event) => {
+      const detailDate = (e as CustomEvent<{ date?: string }>).detail?.date || getTodayWibDate();
+      setAttendanceRecords(prev => prev.filter(r => r.date !== detailDate));
+    };
+
+    window.addEventListener('app:attendance-updated', handleAttendanceUpdated);
+    window.addEventListener('app:daily-reset', handleDailyReset);
+
+    return () => {
+      clearInterval(midnightInterval);
+      window.removeEventListener('app:attendance-updated', handleAttendanceUpdated);
+      window.removeEventListener('app:daily-reset', handleDailyReset);
+    };
   }, []);
 
   const handleLogout = () => {
