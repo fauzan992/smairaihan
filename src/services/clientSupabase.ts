@@ -455,7 +455,7 @@ export async function fetchAllBrowserRowsFromSupabase<T = any>(
 
 export async function fetchAllAttendanceFromBrowserSupabase(
   supabase: any,
-  options?: { minDate?: string; maxDate?: string }
+  options?: { minDate?: string; maxDate?: string; nisn?: string; classId?: string }
 ): Promise<{ data: any[]; error: string | null }> {
   return fetchAllBrowserRowsFromSupabase(supabase, 'attendance', {
     pageSize: 1000,
@@ -467,6 +467,8 @@ export async function fetchAllAttendanceFromBrowserSupabase(
       let filtered = q;
       if (options?.minDate) filtered = filtered.gte('date', options.minDate);
       if (options?.maxDate) filtered = filtered.lte('date', options.maxDate);
+      if (options?.nisn) filtered = filtered.eq('nisn', String(options.nisn).trim());
+      if (options?.classId && options.classId !== 'all') filtered = filtered.eq('class_id', options.classId);
       return filtered;
     }
   });

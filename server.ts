@@ -529,8 +529,8 @@ async function startServer() {
         });
       }
 
-      // 3. Fallback: check persistent backup or Supabase if not in studentsDB
-      if (!student) {
+      // 3. Fallback: check persistent backup ONLY if in-memory studentsDB is empty (avoids blocking 5MB JSON parse)
+      if (!student && studentsDB.length === 0) {
         const backup = readLocalDBBackup();
         if (backup && backup.students) {
           student = backup.students.find(s => s.nisn === trimmedUsername || ((s.parentPhone || '').replace(/\D/g, '') === cleanInput && cleanInput.length >= 8));
@@ -688,8 +688,8 @@ async function startServer() {
     // 1. Search in current in-memory studentsDB
     let matched = performMatch(studentsDB);
 
-    // 2. If not found, check local file backup
-    if (!matched) {
+    // 2. If not found and memory is empty, check local file backup (avoids blocking 5MB JSON parse on normal requests)
+    if (!matched && studentsDB.length === 0) {
       const backup = readLocalDBBackup();
       if (backup && backup.students && backup.students.length > 0) {
         matched = performMatch(backup.students);
@@ -699,12 +699,21 @@ async function startServer() {
       }
     }
 
-    // 3. If still not found, check Supabase directly if connected
+    // 3. If still not found, perform a targeted Supabase lookup instead of pulling all students
     if (!matched) {
       try {
         const supabase = getSupabaseClient();
         if (supabase) {
-          const { data: supaStudents } = await supabase.from('students').select('*');
+          const nameTokens = String(studentName)
+            .trim()
+            .split(/\s+/)
+            .map(t => t.replace(/[^a-zA-Z0-9]/g, ''))
+            .filter(t => t.length >= 3)
+            .sort((a, b) => b.length - a.length);
+          const query = studentsDB.length === 0 || nameTokens.length === 0
+            ? supabase.from('students').select('*').limit(500)
+            : supabase.from('students').select('*').ilike('name', `%${nameTokens[0]}%`).limit(30);
+          const { data: supaStudents } = await query;
           if (supaStudents && supaStudents.length > 0) {
             const mappedSupa: Student[] = supaStudents.map((s: any) => decodeStudentFromSupabaseRow(s));
             matched = performMatch(mappedSupa);
@@ -2207,11 +2216,8 @@ async function startServer() {
 
     if (forceSync || isColdOrTruncated) {
       await runSupabaseAttendanceSync(true);
-    } else if (!lastFullAttendanceSyncAt || nowTs - lastFullAttendanceSyncAt > 300000) {
-      // Refresh full history in the background without blocking reload
-      setImmediate(() => { runSupabaseAttendanceSync(true); });
-    } else if (nowTs - lastIncrementalAttendanceSyncAt > 15000) {
-      // Refresh last 7 days in the background without blocking reload
+    } else if (nowTs - lastIncrementalAttendanceSyncAt > 30000) {
+      // Refresh only the last 7 days in the background without blocking or re-downloading full history
       setImmediate(() => { runSupabaseAttendanceSync(false); });
     }
 

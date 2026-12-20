@@ -95,9 +95,7 @@ export const LoginModal: React.FC<LoginModalProps> = ({ onLoginSuccess }) => {
         name: res.studentInfo?.name || res.user.childName || verifyStudentName,
         className: res.studentInfo?.className || res.user.className || ''
       });
-      setTimeout(() => {
-        onLoginSuccess(res.user!);
-      }, 1000);
+      onLoginSuccess(res.user);
     } else {
       setVerifyError(res.error || 'Data verifikasi tidak cocok dengan database sekolah.');
     }

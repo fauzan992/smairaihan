@@ -13,17 +13,25 @@ let memoryAttendanceCache: AttendanceRecord[] | null = null;
 let localAttendanceWriteTimer: ReturnType<typeof setTimeout> | null = null;
 
 // Safe JSON fetch wrapper that checks Content-Type to prevent HTML "Unexpected token T" errors on Vercel
-async function safeFetchJson<T = any>(url: string, options?: RequestInit): Promise<{ ok: boolean; status: number; data?: T; isHtml?: boolean; error?: string }> {
+async function safeFetchJson<T = any>(url: string, options?: RequestInit & { timeoutMs?: number }): Promise<{ ok: boolean; status: number; data?: T; isHtml?: boolean; error?: string }> {
+  let timeoutId: ReturnType<typeof setTimeout> | null = null;
+  let controller: AbortController | null = null;
   try {
-    const headers = new Headers(options?.headers);
+    const { timeoutMs, ...restOptions } = options || {};
+    const headers = new Headers(restOptions?.headers);
     if (!headers.has('Cache-Control')) {
       headers.set('Cache-Control', 'no-cache, no-store, must-revalidate');
       headers.set('Pragma', 'no-cache');
     }
+    if (timeoutMs && timeoutMs > 0 && !restOptions.signal) {
+      controller = new AbortController();
+      timeoutId = setTimeout(() => controller?.abort(), timeoutMs);
+    }
     const finalOptions: RequestInit = {
-      ...options,
+      ...restOptions,
       headers,
-      cache: 'no-store'
+      cache: 'no-store',
+      signal: restOptions.signal || controller?.signal
     };
     const res = await fetch(url, finalOptions);
     const contentType = res.headers.get('content-type') || '';
@@ -43,7 +51,14 @@ async function safeFetchJson<T = any>(url: string, options?: RequestInit): Promi
     }
     return { ok: true, status: res.status, data };
   } catch (err: any) {
-    return { ok: false, status: 0, error: err?.message || 'Gagal terhubung ke server.' };
+    const isAbort = err?.name === 'AbortError';
+    return {
+      ok: false,
+      status: 0,
+      error: isAbort ? 'Koneksi ke server terlalu lama (timeout).' : (err?.message || 'Gagal terhubung ke server.')
+    };
+  } finally {
+    if (timeoutId) clearTimeout(timeoutId);
   }
 }
 
@@ -531,51 +546,86 @@ export const apiService = {
     const res = await safeFetchJson<{ user?: User; error?: string }>('/api/auth/login', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ role, username, password })
+      body: JSON.stringify({ role, username, password }),
+      timeoutMs: 8000
     });
     if (res.ok && res.data?.user) {
       return { success: true, user: res.data.user };
     }
 
-    // Attempt to pull latest data from Supabase directly in browser if on static mode or new device
-    try {
-      const sbConfig = getStoredSupabaseConfig();
-      if (sbConfig.url && sbConfig.anonKey) {
-        const pullRes = await pullAllFromBrowser(sbConfig.url, sbConfig.anonKey);
-        if (pullRes.success && pullRes.data) {
-          if (pullRes.data.classes?.length > 0) saveLocalClasses(pullRes.data.classes);
-          if (pullRes.data.teachers?.length > 0) saveLocalTeachers(pullRes.data.teachers);
-          if (pullRes.data.students?.length > 0) saveLocalStudents(pullRes.data.students);
-          if (pullRes.data.attendance?.length > 0) saveLocalAttendance(pullRes.data.attendance);
-        }
-      }
-    } catch (err) {
-      console.warn('Browser Supabase pull on login:', err);
+    // If backend responded authoritatively with JSON 4xx (e.g., wrong password / user not found),
+    // return immediately instead of triggering a slow full Supabase pull.
+    if (!res.isHtml && res.status >= 400 && res.status < 500) {
+      return {
+        success: false,
+        error: res.data?.error || 'Username/NIP atau Password yang Anda masukkan salah.'
+      };
     }
 
-    // Client fallback authentication
+    // Offline / static-mode fallback ONLY (never downloads attendance records)
     const trimmedUsername = username.trim();
     const trimmedPassword = password.trim();
     const lowerUname = trimmedUsername.toLowerCase();
 
-    if (role === 'wali') {
-      const students = getLocalStudents();
+    const findMatchingWali = (studentsList: Student[]): Student | undefined => {
       const cleanInput = trimmedUsername.replace(/\D/g, '');
-      
-      // 1. Check NISN
-      let student = students.find(s => s.nisn === trimmedUsername);
-
-      // 2. Check Parent Phone
+      let student = studentsList.find(s => s.nisn === trimmedUsername);
       if (!student && cleanInput.length >= 8) {
-        student = students.find(s => {
+        student = studentsList.find(s => {
           const sPhoneClean = (s.parentPhone || '').replace(/\D/g, '');
           if (!sPhoneClean) return false;
-          return sPhoneClean === cleanInput || 
-                 sPhoneClean.endsWith(cleanInput) || 
+          return sPhoneClean === cleanInput ||
+                 sPhoneClean.endsWith(cleanInput) ||
                  cleanInput.endsWith(sPhoneClean) ||
                  (cleanInput.startsWith('0') && sPhoneClean === '62' + cleanInput.slice(1)) ||
                  (cleanInput.startsWith('62') && sPhoneClean === '0' + cleanInput.slice(2));
         });
+      }
+      return student;
+    };
+
+    const verifyTeacherRecord = (teacher: Teacher): { success: boolean; user?: User; error?: string } => {
+      const validPass =
+        (teacher.password && trimmedPassword === teacher.password) ||
+        trimmedPassword === '123' ||
+        trimmedPassword === 'guru123' ||
+        trimmedPassword === 'admin123' ||
+        trimmedPassword === 'bk123' ||
+        trimmedPassword === teacher.nip ||
+        (teacher.nip && trimmedPassword === teacher.nip.slice(-6));
+      if (validPass) {
+        return {
+          success: true,
+          user: {
+            id: teacher.id,
+            username: teacher.username,
+            name: teacher.name,
+            role: (teacher.role as UserRole) || 'guru',
+            nip: teacher.nip,
+            classId: teacher.assignedClassId,
+            className: teacher.assignedClassName
+          }
+        };
+      }
+      return { success: false, error: 'Password yang Anda masukkan salah.' };
+    };
+
+    if (role === 'wali') {
+      let student = findMatchingWali(getLocalStudents());
+      if (!student) {
+        try {
+          const supabase = getBrowserSupabaseClient();
+          if (supabase) {
+            const { data: rawStudents } = await supabase.from('students').select('*');
+            if (rawStudents && rawStudents.length > 0) {
+              const mapped = rawStudents.map((s: any) => decodeStudentFromSupabaseRow(s));
+              saveLocalStudents(mapped);
+              student = findMatchingWali(mapped);
+            }
+          }
+        } catch (err) {
+          console.warn('Browser Supabase students lookup on login:', err);
+        }
       }
 
       if (student) {
@@ -593,14 +643,14 @@ export const apiService = {
           }
         };
       }
-      return { 
-        success: false, 
-        error: (res.data?.error && !res.isHtml) ? res.data.error : 'Data Siswa / Nomor HP Wali tidak terdaftar dalam database sekolah.' 
+      return {
+        success: false,
+        error: (res.data?.error && !res.isHtml) ? res.data.error : 'Data Siswa / Nomor HP Wali tidak terdaftar dalam database sekolah.'
       };
     }
 
-    // Staff auto-detection (Admin / Guru / BK)
-    if (lowerUname === 'admin' || lowerUname === '123456') {
+    // Staff auto-detection (Admin / Guru / BK) — check admin & local teachers first (0ms)
+    if (lowerUname === 'admin' || lowerUname === 'admin@smaislam.sch.id' || lowerUname === '123456') {
       if (trimmedPassword === 'admin123' || trimmedPassword === '123456' || trimmedPassword === '123') {
         return {
           success: true,
@@ -610,24 +660,37 @@ export const apiService = {
       return { success: false, error: 'Password Admin salah.' };
     }
 
-    const teachers = getLocalTeachers();
-    const teacher = teachers.find(t => t.username.toLowerCase() === lowerUname || t.nip === trimmedUsername);
-    if (teacher) {
-      if ((teacher.password && trimmedPassword === teacher.password) || trimmedPassword === '123' || trimmedPassword === 'guru123' || trimmedPassword === 'admin123' || trimmedPassword === 'bk123' || trimmedPassword === teacher.nip || trimmedPassword === teacher.nip.slice(-6)) {
-        return {
-          success: true,
-          user: {
-            id: teacher.id,
-            username: teacher.username,
-            name: teacher.name,
-            role: (teacher.role as UserRole) || 'guru',
-            nip: teacher.nip,
-            classId: teacher.assignedClassId,
-            className: teacher.assignedClassName
-          }
-        };
+    let teachers = getLocalTeachers();
+    let teacher = teachers.find(t => t.username.toLowerCase() === lowerUname || t.nip === trimmedUsername);
+    if (teacher) return verifyTeacherRecord(teacher);
+
+    // Lightweight Supabase fallback: fetch ONLY teachers table (~21 rows), never attendance!
+    try {
+      const supabase = getBrowserSupabaseClient();
+      if (supabase) {
+        const { data: rawTeachers } = await supabase.from('teachers').select('*');
+        if (rawTeachers && rawTeachers.length > 0) {
+          const mappedTeachers: Teacher[] = rawTeachers.map((t: any) => ({
+            id: t.id,
+            nip: t.nip,
+            name: t.name,
+            gender: (t.gender === 'P' ? 'P' : 'L') as 'L' | 'P',
+            username: t.username,
+            subject: t.subject || undefined,
+            role: (t.role as any) || (t.subject && t.subject.toLowerCase().includes('bk') ? 'bk' : 'guru'),
+            password: t.password || undefined,
+            assignedClassId: t.assigned_class_id || undefined,
+            assignedClassName: t.assigned_class_name || undefined
+          }));
+          const hasReal = mappedTeachers.some(t => t.id && !MOCK_DEMO_TEACHER_IDS.has(t.id));
+          teachers = hasReal ? mappedTeachers.filter(t => !MOCK_DEMO_TEACHER_IDS.has(t.id)) : mappedTeachers;
+          saveLocalTeachers(teachers);
+          teacher = teachers.find(t => t.username.toLowerCase() === lowerUname || t.nip === trimmedUsername);
+          if (teacher) return verifyTeacherRecord(teacher);
+        }
       }
-      return { success: false, error: 'Password yang Anda masukkan salah.' };
+    } catch (err) {
+      console.warn('Browser Supabase teachers lookup on login:', err);
     }
 
     if (!isBrowserSupabaseConfigured() && teachers.length === 0 && (lowerUname === 'bk' || lowerUname === 'rahma')) {
@@ -664,7 +727,8 @@ export const apiService = {
     }>('/api/auth/wali/verify', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(params)
+      body: JSON.stringify(params),
+      timeoutMs: 8000
     });
 
     if (res.ok && res.data?.success && res.data?.user) {
@@ -672,6 +736,13 @@ export const apiService = {
         success: true,
         user: res.data.user,
         studentInfo: res.data.studentInfo
+      };
+    }
+
+    if (!res.isHtml && res.status >= 400 && res.status < 500) {
+      return {
+        success: false,
+        error: res.data?.error || 'Data tidak cocok. Pastikan Nama Lengkap Siswa dan Tanggal Lahir sesuai dengan data yang terdaftar di sekolah.'
       };
     }
 
@@ -798,25 +869,55 @@ export const apiService = {
       return synced;
     }
 
-    // 2. Fallback to Browser Supabase Client in static/serverless mode without local backend
+    // 2. Fallback to Browser Supabase Client in static/serverless mode (pull ONLY classes, teachers, students — NEVER attendance)
     try {
       const sbConfig = getStoredSupabaseConfig();
       if (sbConfig.url && sbConfig.anonKey && sbConfig.status === 'connected') {
-        const pullRes = await pullAllFromBrowser(sbConfig.url, sbConfig.anonKey);
-        if (pullRes.success && pullRes.data && (pullRes.data.classes.length > 0 || pullRes.data.students.length > 0)) {
-          const mergedClasses = applyRecentClassEdits(pullRes.data.classes);
-          const mergedStudents = applyRecentStudentEdits(pullRes.data.students);
-          const synced = syncClassesAndStudentsData(mergedClasses, mergedStudents, pullRes.data.teachers);
-          saveLocalClasses(synced.classes);
-          saveLocalStudents(synced.students);
-          saveLocalTeachers(synced.teachers);
-          saveLocalAttendance(pullRes.data.attendance);
-          localStorage.setItem(STORAGE_KEY_HYDRATED, 'true');
-          return synced;
+        const supabase = getBrowserSupabaseClient(sbConfig.url, sbConfig.anonKey);
+        if (supabase) {
+          const [clsRes, tchRes, stRes] = await Promise.all([
+            supabase.from('classes').select('*'),
+            supabase.from('teachers').select('*'),
+            supabase.from('students').select('*').order('id', { ascending: true }).limit(2000)
+          ]);
+          const classesList: ClassRoom[] = (clsRes.data || []).map((c: any) => ({
+            id: c.id,
+            name: c.name,
+            gradeLevel: normalizeGradeLevel(c.grade_level, c.name),
+            teacherId: c.teacher_id || undefined,
+            teacherName: c.teacher_name || undefined,
+            studentCount: c.student_count || 0
+          }));
+          const rawTeachers: Teacher[] = (tchRes.data || []).map((t: any) => ({
+            id: t.id,
+            nip: t.nip,
+            name: t.name,
+            gender: (t.gender === 'P' ? 'P' : 'L') as 'L' | 'P',
+            username: t.username,
+            subject: t.subject || undefined,
+            role: (t.role as any) || (t.subject && t.subject.toLowerCase().includes('bk') ? 'bk' : 'guru'),
+            password: t.password || undefined,
+            assignedClassId: t.assigned_class_id || undefined,
+            assignedClassName: t.assigned_class_name || undefined
+          }));
+          const hasRealTeachers = rawTeachers.some(t => t.id && !MOCK_DEMO_TEACHER_IDS.has(t.id));
+          const teachersList = hasRealTeachers ? rawTeachers.filter(t => !MOCK_DEMO_TEACHER_IDS.has(t.id)) : rawTeachers;
+          const studentsList: Student[] = (stRes.data || []).map((s: any) => decodeStudentFromSupabaseRow(s));
+
+          if (classesList.length > 0 || studentsList.length > 0) {
+            const mergedClasses = applyRecentClassEdits(classesList);
+            const mergedStudents = applyRecentStudentEdits(studentsList);
+            const synced = syncClassesAndStudentsData(mergedClasses, mergedStudents, teachersList);
+            saveLocalClasses(synced.classes);
+            saveLocalStudents(synced.students);
+            saveLocalTeachers(synced.teachers);
+            localStorage.setItem(STORAGE_KEY_HYDRATED, 'true');
+            return synced;
+          }
         }
       }
     } catch (err) {
-      console.warn('Browser Supabase pull in getMasterData:', err);
+      console.warn('Browser Supabase master-only pull in getMasterData:', err);
     }
 
     // 3. Offline local cache fallback
@@ -2133,7 +2234,9 @@ export const apiService = {
         if (sbClient) {
           const { data: sbAtt, error: sbErr } = await fetchAllAttendanceFromBrowserSupabase(sbClient, {
             minDate: params.startDate,
-            maxDate: params.endDate
+            maxDate: params.endDate,
+            nisn: params.nisn,
+            classId: params.classId
           });
 
           if (!sbErr && sbAtt && sbAtt.length > 0) {

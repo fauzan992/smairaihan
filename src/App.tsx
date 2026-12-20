@@ -38,9 +38,68 @@ export default function App() {
     }
   }, [user, activeTab]);
 
-  // Fetch application state in parallel so reloads feel instant
-  const loadAppData = async (showLoadingSpinner: boolean = false) => {
+  const fullHistoryLoadedRef = React.useRef(false);
+  const fullHistoryLoadingRef = React.useRef(false);
+  const userRef = React.useRef<User | null>(null);
+  userRef.current = user;
+
+  const getDaysAgoYMD = (days: number): string => {
+    const todayWib = getTodayWibDate();
+    const [y, m, d] = todayWib.split('-').map(Number);
+    const dt = new Date(Date.UTC(y, m - 1, d));
+    dt.setUTCDate(dt.getUTCDate() - days);
+    return dt.toISOString().slice(0, 10);
+  };
+
+  const mergeAttendanceRecords = (prev: AttendanceRecord[], incoming: AttendanceRecord[]): AttendanceRecord[] => {
+    if (!incoming || incoming.length === 0) return prev;
+    const map = new Map<string, AttendanceRecord>();
+    for (const r of prev) {
+      const cleanNisn = String(r.nisn || '').trim();
+      if (!cleanNisn || !r.date) continue;
+      map.set(`${r.date}_${cleanNisn}`, r);
+    }
+    for (const r of incoming) {
+      const cleanNisn = String(r.nisn || '').trim();
+      if (!cleanNisn || !r.date) continue;
+      map.set(`${r.date}_${cleanNisn}`, r);
+    }
+    return Array.from(map.values()).sort((a, b) => {
+      if (b.date !== a.date) return b.date.localeCompare(a.date);
+      return (b.time || '').localeCompare(a.time || '');
+    });
+  };
+
+  // Load full attendance history strictly on demand (only when a staff tab needs multi-month history)
+  const ensureFullAttendanceHistory = async (force: boolean = false) => {
+    const activeUser = userRef.current;
+    if (!activeUser || activeUser.role === 'wali') return;
+    if (!force && (fullHistoryLoadedRef.current || fullHistoryLoadingRef.current)) return;
+
+    fullHistoryLoadingRef.current = true;
     try {
+      const att = await apiService.getAttendance({});
+      if (userRef.current?.id === activeUser.id) {
+        setAttendanceRecords(att.records || []);
+        fullHistoryLoadedRef.current = true;
+      }
+    } catch (err) {
+      console.error('Failed loading full attendance history', err);
+    } finally {
+      fullHistoryLoadingRef.current = false;
+    }
+  };
+
+  // Fetch only the data needed for the current user role and screen
+  const loadAppData = async (showLoadingSpinner: boolean = false, forceFullHistory: boolean = false) => {
+    const activeUser = userRef.current;
+    try {
+      if (!activeUser) {
+        // Before login: load ONLY school settings (logo & name)
+        await apiService.getSettings();
+        return;
+      }
+
       if (showLoadingSpinner) setLoading(true);
 
       const masterPromise = apiService.getMasterData().then(master => {
@@ -51,15 +110,44 @@ export default function App() {
         return master;
       });
 
-      const attPromise = apiService.getAttendance({}).then(att => {
-        setAttendanceRecords(att.records || []);
-        return att;
-      });
+      const isWali = activeUser.role === 'wali';
+      const waliNisn = (activeUser.childNisn || activeUser.nisn || '').trim();
 
-      const bkPromise = apiService.getBKNotes().then(bkRes => {
-        setBkNotes(bkRes.notes || []);
-        return bkRes;
-      });
+      let attPromise: Promise<any>;
+      if (isWali && waliNisn) {
+        // Wali Murid: pull ONLY their own child's attendance records
+        attPromise = apiService.getAttendance({ nisn: waliNisn }).then(att => {
+          setAttendanceRecords(att.records || []);
+          return att;
+        });
+      } else if (forceFullHistory) {
+        attPromise = apiService.getAttendance({}).then(att => {
+          setAttendanceRecords(att.records || []);
+          fullHistoryLoadedRef.current = true;
+          return att;
+        });
+      } else if (fullHistoryLoadedRef.current) {
+        // Already have full history in memory: refresh ONLY last 7 days and merge in-place
+        const recentStart = getDaysAgoYMD(7);
+        attPromise = apiService.getAttendance({ startDate: recentStart }).then(att => {
+          setAttendanceRecords(prev => mergeAttendanceRecords(prev, att.records || []));
+          return att;
+        });
+      } else {
+        // Initial staff load: pull ONLY last 30 days (instant Dashboard & charts)
+        const initialStart = getDaysAgoYMD(30);
+        attPromise = apiService.getAttendance({ startDate: initialStart }).then(att => {
+          setAttendanceRecords(prev => mergeAttendanceRecords(prev, att.records || []));
+          return att;
+        });
+      }
+
+      const bkPromise = isWali
+        ? Promise.resolve(null)
+        : apiService.getBKNotes().then(bkRes => {
+            setBkNotes(bkRes.notes || []);
+            return bkRes;
+          });
 
       const settingsPromise = apiService.getSettings();
 
@@ -73,16 +161,17 @@ export default function App() {
 
   useEffect(() => {
     apiService.pruneBloatedBrowserCache();
-    loadAppData(true);
+    // On app open before login, load ONLY lightweight school settings
+    apiService.getSettings().finally(() => setLoading(false));
 
-    // Midnight 12 AM auto-refresh watcher: when day rolls over at 00:00:00 WIB, refresh application data
+    // Midnight 12 AM auto-refresh watcher: when day rolls over at 00:00:00 WIB, refresh active data only
     let currentAppWib = getTodayWibDate();
     const midnightInterval = setInterval(() => {
       const freshWib = getTodayWibDate();
       if (freshWib !== currentAppWib) {
         console.log(`[App Midnight 12 AM Rollover] Hari berganti: ${currentAppWib} -> ${freshWib}. Memuat ulang data presensi.`);
         currentAppWib = freshWib;
-        loadAppData(false);
+        if (userRef.current) loadAppData(false);
       }
     }, 15000);
 
@@ -114,8 +203,38 @@ export default function App() {
     };
   }, []);
 
+  // Load targeted data strictly after a user logs in
+  useEffect(() => {
+    if (!user) return;
+    fullHistoryLoadedRef.current = false;
+    loadAppData(true);
+  }, [user?.id]);
+
+  // Lazily load multi-month history ONLY when user opens a menu that actually needs it
+  useEffect(() => {
+    if (!user || user.role === 'wali') return;
+    const needsFullHistory =
+      activeTab === 'reports' ||
+      activeTab === 'discipline' ||
+      activeTab === 'bk' ||
+      activeTab === 'letters' ||
+      activeTab === 'monitoring40' ||
+      activeTab === 'waliMonitoring' ||
+      activeTab === 'teacherAdmin' ||
+      activeTab === 'settings';
+    if (needsFullHistory) {
+      ensureFullAttendanceHistory(false);
+    }
+  }, [user?.id, activeTab]);
+
   const handleLogout = () => {
+    fullHistoryLoadedRef.current = false;
     setUser(null);
+    setStudents([]);
+    setTeachers([]);
+    setClasses([]);
+    setAttendanceRecords([]);
+    setBkNotes([]);
   };
 
   const handleQuickLogin = async (role: UserRole, usernameArg?: string) => {
@@ -140,7 +259,7 @@ export default function App() {
   const handleResetData = async () => {
     if (confirm("Sinkronkan ulang seluruh data sekolah dari database?")) {
       await apiService.resetData();
-      await loadAppData(true);
+      await loadAppData(true, true);
     }
   };
 
