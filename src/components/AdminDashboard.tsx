@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useMemo } from 'react';
 import { Student, Teacher, ClassRoom, AttendanceRecord, AttendanceStatus } from '../types';
 import { apiService } from '../services/apiService';
 import { exportAttendanceToExcel, downloadStudentTemplate, downloadTeacherTemplate, parseExcelFile } from '../utils/excelHelper';
@@ -318,55 +318,101 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [importMessage, setImportMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
   const todayStr = getTodayWibDate();
-  const todayAttendance = attendanceRecords.filter(a => isTodayRecord(a.date));
+  const todayAttendance = useMemo(
+    () => attendanceRecords.filter(a => isTodayRecord(a.date)),
+    [attendanceRecords, todayStr]
+  );
 
   // Determine latest active attendance date if today has 0 records
-  const availableAttendanceDates = Array.from(new Set(attendanceRecords.map(r => normalizeDateToYMD(r.date) || r.date).filter(Boolean))).sort().reverse();
+  const availableAttendanceDates = useMemo(
+    () => Array.from(new Set(attendanceRecords.map(r => normalizeDateToYMD(r.date) || r.date).filter(Boolean))).sort().reverse(),
+    [attendanceRecords]
+  );
   const latestAttendanceDate = availableAttendanceDates[0] || todayStr;
   const activeDisplayDate = todayAttendance.length > 0 ? todayStr : latestAttendanceDate;
-  const activeAttendance = todayAttendance.length > 0 ? todayAttendance : attendanceRecords.filter(a => {
-    const norm = normalizeDateToYMD(a.date);
-    return a.date === activeDisplayDate || norm === activeDisplayDate;
-  });
+  const activeAttendance = useMemo(() => {
+    if (todayAttendance.length > 0) return todayAttendance;
+    return attendanceRecords.filter(a => {
+      const norm = normalizeDateToYMD(a.date);
+      return a.date === activeDisplayDate || norm === activeDisplayDate;
+    });
+  }, [todayAttendance, attendanceRecords, activeDisplayDate]);
 
   const totalStudentsCount = students.length;
-  const totalHadirToday = activeAttendance.filter(a => a.status === 'Hadir').length;
-  const totalIzinToday = activeAttendance.filter(a => a.status === 'Izin').length;
-  const totalSakitToday = activeAttendance.filter(a => a.status === 'Sakit').length;
-  const totalAlpaToday = activeAttendance.filter(a => a.status === 'Alpa').length;
+  const { totalHadirToday, totalIzinToday, totalSakitToday, totalAlpaToday } = useMemo(() => {
+    let hadir = 0;
+    let izin = 0;
+    let sakit = 0;
+    let alpa = 0;
+    for (const a of activeAttendance) {
+      if (a.status === 'Hadir') hadir++;
+      else if (a.status === 'Izin') izin++;
+      else if (a.status === 'Sakit') sakit++;
+      else if (a.status === 'Alpa') alpa++;
+    }
+    return { totalHadirToday: hadir, totalIzinToday: izin, totalSakitToday: sakit, totalAlpaToday: alpa };
+  }, [activeAttendance]);
 
   // Filtered Students for Master Tab
-  const filteredStudents = students.filter(s => {
-    const matchSearch = s.name.toLowerCase().includes(masterSearch.toLowerCase()) ||
-                        s.nisn.includes(masterSearch) ||
-                        s.parentName.toLowerCase().includes(masterSearch.toLowerCase());
-    const selectedClassObj = classes.find(c => c.id === masterClassFilter);
-    const matchClass = masterClassFilter === 'all' ||
-                       s.classId === masterClassFilter ||
-                       (selectedClassObj && s.className && s.className.trim().toLowerCase() === selectedClassObj.name.trim().toLowerCase());
-    return matchSearch && matchClass;
-  }).sort((a, b) => a.name.localeCompare(b.name, 'id', { sensitivity: 'base' }));
+  const filteredStudents = useMemo(() => {
+    const searchLower = masterSearch.toLowerCase();
+    const selectedClassObj = masterClassFilter !== 'all' ? classes.find(c => c.id === masterClassFilter) : undefined;
+    const selectedClassNameLower = selectedClassObj?.name ? selectedClassObj.name.trim().toLowerCase() : '';
+    return students.filter(s => {
+      const matchSearch = !searchLower ||
+                          s.name.toLowerCase().includes(searchLower) ||
+                          s.nisn.includes(masterSearch) ||
+                          s.parentName.toLowerCase().includes(searchLower);
+      const matchClass = masterClassFilter === 'all' ||
+                         s.classId === masterClassFilter ||
+                         (selectedClassNameLower && s.className && s.className.trim().toLowerCase() === selectedClassNameLower);
+      return matchSearch && matchClass;
+    }).sort((a, b) => a.name.localeCompare(b.name, 'id', { sensitivity: 'base' }));
+  }, [students, classes, masterSearch, masterClassFilter]);
+
+  // O(1) Master Student Lookup Sets (avoids O(N*M) scan across 13k+ records)
+  const masterStudentLookup = useMemo(() => {
+    const ids = new Set<string>();
+    const nisns = new Set<string>();
+    const names = new Set<string>();
+    for (const s of students) {
+      if (s.id) ids.add(s.id);
+      if (s.nisn) nisns.add(s.nisn.trim());
+      if (s.name) names.add(s.name.trim().toLowerCase());
+    }
+    return { ids, nisns, names };
+  }, [students]);
 
   // Filtered Reports (Strictly only students in Master Data Siswa)
-  const filteredReports = attendanceRecords.filter(rec => {
-    // Validasi siswa ada di Master Data Siswa
-    const isMasterStudent = students.some(
-      s => s.id === rec.studentId || s.nisn === rec.nisn || (s.name && rec.studentName && s.name.trim().toLowerCase() === rec.studentName.trim().toLowerCase())
-    );
-    if (!isMasterStudent) return false;
+  const filteredReports = useMemo(() => {
+    const selectedClassObj = reportClassFilter !== 'all' ? classes.find(c => c.id === reportClassFilter) : undefined;
+    const selectedClassNameLower = selectedClassObj?.name ? selectedClassObj.name.trim().toLowerCase() : '';
+    const searchLower = reportSearch.toLowerCase();
 
-    const selectedClassObj = classes.find(c => c.id === reportClassFilter);
-    const matchClass = reportClassFilter === 'all' ||
-                       rec.classId === reportClassFilter ||
-                       (selectedClassObj && rec.className && rec.className.trim().toLowerCase() === selectedClassObj.name.trim().toLowerCase());
-    const matchStatus = reportStatusFilter === 'all' || rec.status === reportStatusFilter;
-    const matchStart = !reportStartDate || rec.date >= reportStartDate;
-    const matchEnd = !reportEndDate || rec.date <= reportEndDate;
-    const matchSearch = !reportSearch || rec.studentName.toLowerCase().includes(reportSearch.toLowerCase()) ||
-                        rec.nisn.includes(reportSearch) || rec.className.toLowerCase().includes(reportSearch.toLowerCase());
+    return attendanceRecords.filter(rec => {
+      // Validasi siswa ada di Master Data Siswa (O(1))
+      const recNisn = (rec.nisn || '').trim();
+      const recNameLower = (rec.studentName || '').trim().toLowerCase();
+      const isMasterStudent =
+        (rec.studentId && masterStudentLookup.ids.has(rec.studentId)) ||
+        (recNisn && masterStudentLookup.nisns.has(recNisn)) ||
+        (recNameLower && masterStudentLookup.names.has(recNameLower));
+      if (!isMasterStudent) return false;
 
-    return matchClass && matchStatus && matchStart && matchEnd && matchSearch;
-  });
+      const matchClass = reportClassFilter === 'all' ||
+                         rec.classId === reportClassFilter ||
+                         (selectedClassNameLower && rec.className && rec.className.trim().toLowerCase() === selectedClassNameLower);
+      const matchStatus = reportStatusFilter === 'all' || rec.status === reportStatusFilter;
+      const matchStart = !reportStartDate || rec.date >= reportStartDate;
+      const matchEnd = !reportEndDate || rec.date <= reportEndDate;
+      const matchSearch = !searchLower ||
+                          rec.studentName.toLowerCase().includes(searchLower) ||
+                          rec.nisn.includes(reportSearch) ||
+                          rec.className.toLowerCase().includes(searchLower);
+
+      return matchClass && matchStatus && matchStart && matchEnd && matchSearch;
+    });
+  }, [attendanceRecords, masterStudentLookup, classes, reportClassFilter, reportStatusFilter, reportStartDate, reportEndDate, reportSearch]);
 
   // Handle Save Student
   const handleSaveStudent = async (e: React.FormEvent) => {

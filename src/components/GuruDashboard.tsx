@@ -167,23 +167,41 @@ export const GuruDashboard: React.FC<GuruDashboardProps> = ({
   const [reportEndDate, setReportEndDate] = useState(() => getTodayWibDate());
   const [reportStatusFilter, setReportStatusFilter] = useState('all');
 
-  const classHistoryRecords = attendanceRecords.filter(rec => {
-    // Validasi siswa terdaftar di Master Data Siswa
-    const isMasterStudent = students.some(
-      s => s.id === rec.studentId || (s.nisn && rec.nisn && s.nisn.trim() === rec.nisn.trim()) || (s.name && rec.studentName && s.name.trim().toLowerCase() === rec.studentName.trim().toLowerCase())
-    );
-    if (!isMasterStudent) return false;
+  const masterStudentLookup = useMemo(() => {
+    const ids = new Set<string>();
+    const nisns = new Set<string>();
+    const names = new Set<string>();
+    for (const s of students) {
+      if (s.id) ids.add(s.id);
+      if (s.nisn) nisns.add(s.nisn.trim());
+      if (s.name) names.add(s.name.trim().toLowerCase());
+    }
+    return { ids, nisns, names };
+  }, [students]);
 
-    const matchClass = rec.classId === teacherClassId ||
-                       (currentClass && rec.className && rec.className.trim().toLowerCase() === currentClass.name.trim().toLowerCase()) ||
-                       classStudentNisns.has((rec.nisn || '').trim()) ||
-                       classStudentIds.has((rec.studentId || '').trim());
-    const matchStatus = reportStatusFilter === 'all' || rec.status === reportStatusFilter;
-    const matchStart = !reportStartDate || rec.date >= reportStartDate;
-    const matchEnd = !reportEndDate || rec.date <= reportEndDate;
+  const classHistoryRecords = useMemo(() => {
+    const currentClassNameLower = currentClass?.name ? currentClass.name.trim().toLowerCase() : '';
+    return attendanceRecords.filter(rec => {
+      // Validasi siswa terdaftar di Master Data Siswa (O(1))
+      const recNisn = (rec.nisn || '').trim();
+      const recNameLower = (rec.studentName || '').trim().toLowerCase();
+      const isMasterStudent =
+        (rec.studentId && masterStudentLookup.ids.has(rec.studentId)) ||
+        (recNisn && masterStudentLookup.nisns.has(recNisn)) ||
+        (recNameLower && masterStudentLookup.names.has(recNameLower));
+      if (!isMasterStudent) return false;
 
-    return matchClass && matchStatus && matchStart && matchEnd;
-  });
+      const matchClass = rec.classId === teacherClassId ||
+                         (currentClassNameLower && rec.className && rec.className.trim().toLowerCase() === currentClassNameLower) ||
+                         classStudentNisns.has(recNisn) ||
+                         classStudentIds.has((rec.studentId || '').trim());
+      const matchStatus = reportStatusFilter === 'all' || rec.status === reportStatusFilter;
+      const matchStart = !reportStartDate || rec.date >= reportStartDate;
+      const matchEnd = !reportEndDate || rec.date <= reportEndDate;
+
+      return matchClass && matchStatus && matchStart && matchEnd;
+    });
+  }, [attendanceRecords, masterStudentLookup, teacherClassId, currentClass, classStudentNisns, classStudentIds, reportStatusFilter, reportStartDate, reportEndDate]);
 
   // Handle Save Manual Roster
   const handleSaveRoster = async () => {

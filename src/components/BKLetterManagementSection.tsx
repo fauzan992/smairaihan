@@ -189,26 +189,82 @@ export const BKLetterManagementSection: React.FC<BKLetterManagementSectionProps>
     });
   }, [students, builderClassFilter, builderStudentSearch]);
 
-  // High Risk Students for Quick Actions
+  // High Risk Students for Quick Actions (O(N + M) single-pass aggregation)
   const highRiskStudents = useMemo(() => {
+    const count = students.length;
+    const alpaArr = new Int32Array(count);
+    const totalAbsentArr = new Int32Array(count);
+    const notesCountArr = new Int32Array(count);
+    const hasCriticalNoteArr = new Uint8Array(count);
+    const lettersCountArr = new Int32Array(count);
+
+    const idToIndices = new Map<string, number[]>();
+    const nisnToIndices = new Map<string, number[]>();
+    for (let i = 0; i < count; i++) {
+      const sId = (students[i].id || '').trim();
+      const sNisn = (students[i].nisn || '').trim();
+      if (sId) {
+        const list = idToIndices.get(sId);
+        if (list) list.push(i);
+        else idToIndices.set(sId, [i]);
+      }
+      if (sNisn) {
+        const list = nisnToIndices.get(sNisn);
+        if (list) list.push(i);
+        else nisnToIndices.set(sNisn, [i]);
+      }
+    }
+
+    const collectMatches = (id: string, nisn: string): number[] => {
+      const byId = id ? idToIndices.get(id) : undefined;
+      const byNisn = nisn ? nisnToIndices.get(nisn) : undefined;
+      if (!byId && !byNisn) return [];
+      if (byId && !byNisn) return byId;
+      if (!byId && byNisn) return byNisn;
+      if (byId!.length === 1 && byNisn!.length === 1 && byId![0] === byNisn![0]) return byId!;
+      return Array.from(new Set([...byId!, ...byNisn!]));
+    };
+
+    for (let j = 0; j < attendanceRecords.length; j++) {
+      const r = attendanceRecords[j];
+      if (r.status !== 'Alpa' && r.status !== 'Sakit' && r.status !== 'Izin') continue;
+      const matches = collectMatches((r.studentId || '').trim(), (r.nisn || '').trim());
+      for (let k = 0; k < matches.length; k++) {
+        const idx = matches[k];
+        totalAbsentArr[idx]++;
+        if (r.status === 'Alpa') alpaArr[idx]++;
+      }
+    }
+
+    for (let j = 0; j < bkNotes.length; j++) {
+      const n = bkNotes[j];
+      const matches = collectMatches(n.studentId || '', n.nisn || '');
+      const isCritical = n.statusResiko === 'Tinggi (Kritis)';
+      for (let k = 0; k < matches.length; k++) {
+        const idx = matches[k];
+        notesCountArr[idx]++;
+        if (isCritical) hasCriticalNoteArr[idx] = 1;
+      }
+    }
+
+    for (let j = 0; j < lettersList.length; j++) {
+      const l = lettersList[j];
+      const matches = collectMatches(l.studentId || '', l.nisn || '');
+      for (let k = 0; k < matches.length; k++) {
+        lettersCountArr[matches[k]]++;
+      }
+    }
+
     return students
-      .map(st => {
-        const sId = (st.id || '').trim();
-        const sNisn = (st.nisn || '').trim();
-        const stRecords = attendanceRecords.filter(r => {
-          const rId = (r.studentId || '').trim();
-          const rNisn = (r.nisn || '').trim();
-          return (sId && rId === sId) || (sNisn && rNisn === sNisn);
-        });
-        const alpa = stRecords.filter(r => r.status === 'Alpa').length;
-        const totalAbsent = stRecords.filter(r => r.status === 'Sakit' || r.status === 'Izin' || r.status === 'Alpa').length;
-        const studentNotes = bkNotes.filter(n => (sId && n.studentId === sId) || (sNisn && n.nisn === sNisn));
-        const studentLetters = lettersList.filter(l => (sId && l.studentId === sId) || (sNisn && l.nisn === sNisn));
+      .map((st, idx) => {
+        const alpa = alpaArr[idx];
+        const totalAbsent = totalAbsentArr[idx];
+        const notesCount = notesCountArr[idx];
 
         let riskLevel: 'HIGH' | 'MEDIUM' | 'LOW' = 'LOW';
-        if (alpa >= 3 || totalAbsent >= 7 || studentNotes.some(n => n.statusResiko === 'Tinggi (Kritis)')) {
+        if (alpa >= 3 || totalAbsent >= 7 || hasCriticalNoteArr[idx] === 1) {
           riskLevel = 'HIGH';
-        } else if (alpa >= 1 || totalAbsent >= 4 || studentNotes.length > 0) {
+        } else if (alpa >= 1 || totalAbsent >= 4 || notesCount > 0) {
           riskLevel = 'MEDIUM';
         }
 
@@ -217,8 +273,8 @@ export const BKLetterManagementSection: React.FC<BKLetterManagementSectionProps>
           alpa,
           totalAbsent,
           riskLevel,
-          notesCount: studentNotes.length,
-          lettersCount: studentLetters.length
+          notesCount,
+          lettersCount: lettersCountArr[idx]
         };
       })
       .filter(item => item.riskLevel === 'HIGH' || item.alpa >= 2)

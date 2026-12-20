@@ -21,8 +21,14 @@ export const MONTH_MAP: Record<string, string> = {
  */
 export function normalizeDateToYMD(dateStr?: any): string {
   if (!dateStr) return '';
+  if (typeof dateStr === 'string' && dateStr.length === 10 && dateStr.charCodeAt(4) === 45 && dateStr.charCodeAt(7) === 45) {
+    return dateStr;
+  }
   let str = String(dateStr).trim();
   if (!str || str === '-' || str === 'null' || str === 'undefined') return '';
+  if (str.length === 10 && str.charCodeAt(4) === 45 && str.charCodeAt(7) === 45) {
+    return str;
+  }
 
   // Handle Excel serial date numbers (e.g. 39550 = 2008-04-12)
   if (/^\d{4,6}(\.\d+)?$/.test(str) && Number(str) > 10000 && Number(str) < 60000) {
@@ -209,37 +215,60 @@ export function formatBirthDateDisplay(dateStr?: any): string {
   return String(dateStr).trim();
 }
 
+// Module-level cached formatter & 5s TTL date cache to avoid calling new Intl.DateTimeFormat() 13,000+ times per render
+let cachedWibFormatter: Intl.DateTimeFormat | null = null;
+let cachedTodayWib = '';
+let cachedTodayWibAt = 0;
+let cachedTodayCandidates: Set<string> | null = null;
+let cachedTodayCandidatesList: string[] = [];
+let cachedTodayCandidatesAt = 0;
+
+function getWibFormatter(): Intl.DateTimeFormat {
+  if (!cachedWibFormatter) {
+    cachedWibFormatter = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Jakarta',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit'
+    });
+  }
+  return cachedWibFormatter;
+}
+
 /**
  * Returns today's date in YYYY-MM-DD for Asia/Jakarta (WIB) timezone,
  * matching SMA Islam Ra'iyatul Husnan's official school timezone.
  */
 export function getTodayWibDate(): string {
+  const nowTs = Date.now();
+  if (cachedTodayWib && nowTs - cachedTodayWibAt < 5000) {
+    return cachedTodayWib;
+  }
+  let result = '';
   try {
-    return new Intl.DateTimeFormat('en-CA', {
-      timeZone: 'Asia/Jakarta',
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit'
-    }).format(new Date());
+    result = getWibFormatter().format(new Date(nowTs));
   } catch {
-    const d = new Date();
+    const d = new Date(nowTs);
     const y = d.getFullYear();
     const m = String(d.getMonth() + 1).padStart(2, '0');
     const day = String(d.getDate()).padStart(2, '0');
-    return `${y}-${m}-${day}`;
+    result = `${y}-${m}-${day}`;
   }
+  cachedTodayWib = result;
+  cachedTodayWibAt = nowTs;
+  return result;
 }
 
-/**
- * Returns all potential date string candidates for "today"
- * across Asia/Jakarta (WIB), local browser time, and UTC.
- */
-export function getTodayDateCandidates(): string[] {
+function getTodayCandidateSet(): Set<string> {
+  const nowTs = Date.now();
+  if (cachedTodayCandidates && nowTs - cachedTodayCandidatesAt < 5000) {
+    return cachedTodayCandidates;
+  }
   const dates = new Set<string>();
   const wib = getTodayWibDate();
   if (wib) dates.add(wib);
 
-  const now = new Date();
+  const now = new Date(nowTs);
   const localYMD = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
   dates.add(localYMD);
 
@@ -248,7 +277,19 @@ export function getTodayDateCandidates(): string[] {
     dates.add(utcYMD);
   } catch {}
 
-  return Array.from(dates);
+  cachedTodayCandidates = dates;
+  cachedTodayCandidatesList = Array.from(dates);
+  cachedTodayCandidatesAt = nowTs;
+  return dates;
+}
+
+/**
+ * Returns all potential date string candidates for "today"
+ * across Asia/Jakarta (WIB), local browser time, and UTC.
+ */
+export function getTodayDateCandidates(): string[] {
+  getTodayCandidateSet();
+  return cachedTodayCandidatesList;
 }
 
 /**
@@ -257,8 +298,12 @@ export function getTodayDateCandidates(): string[] {
  */
 export function isTodayRecord(recordDate?: string): boolean {
   if (!recordDate) return false;
+  const candidates = getTodayCandidateSet();
+  if (recordDate.length === 10 && recordDate.charCodeAt(4) === 45 && recordDate.charCodeAt(7) === 45) {
+    return candidates.has(recordDate);
+  }
   const clean = String(recordDate).trim();
+  if (candidates.has(clean)) return true;
   const normalized = normalizeDateToYMD(clean);
-  const candidates = getTodayDateCandidates();
-  return candidates.includes(clean) || (normalized ? candidates.includes(normalized) : false);
+  return normalized ? candidates.has(normalized) : false;
 }

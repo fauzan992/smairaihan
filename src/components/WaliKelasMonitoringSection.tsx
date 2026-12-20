@@ -121,27 +121,46 @@ export const WaliKelasMonitoringSection: React.FC<WaliKelasMonitoringSectionProp
       riskLevel: 'Kritis' | 'Peringatan' | 'Normal';
     }>();
 
+    // Single O(N) index pass instead of O(students * 13k records)
+    const recordsByStudentId = new Map<string, AttendanceRecord[]>();
+    const keyToStudentId = new Map<string, string>();
     classStudents.forEach(st => {
       const sId = (st.id || '').trim();
       const sNisn = (st.nisn || '').trim();
+      if (sId) keyToStudentId.set(sId, st.id);
+      if (sNisn) keyToStudentId.set(sNisn, st.id);
+      recordsByStudentId.set(st.id, []);
+    });
 
-      const stRecords = attendanceRecords.filter(r => {
-        const rId = (r.studentId || '').trim();
-        const rNisn = (r.nisn || '').trim();
-        return (sId && rId === sId) || (sNisn && rNisn === sNisn);
-      });
+    attendanceRecords.forEach(r => {
+      const rId = (r.studentId || '').trim();
+      const rNisn = (r.nisn || '').trim();
+      const targetId = (rNisn && keyToStudentId.get(rNisn)) || (rId && keyToStudentId.get(rId));
+      if (!targetId) return;
+      recordsByStudentId.get(targetId)?.push(r);
+    });
 
-      const hadir = stRecords.filter(r => r.status === 'Hadir').length;
-      const izin = stRecords.filter(r => r.status === 'Izin').length;
-      const sakit = stRecords.filter(r => r.status === 'Sakit').length;
-      const alpa = stRecords.filter(r => r.status === 'Alpa').length;
+    classStudents.forEach(st => {
+      const stRecords = recordsByStudentId.get(st.id) || [];
+      let hadir = 0;
+      let izin = 0;
+      let sakit = 0;
+      let alpa = 0;
+      const alpaDates: string[] = [];
+
+      for (let i = 0; i < stRecords.length; i++) {
+        const rec = stRecords[i];
+        if (rec.status === 'Hadir') hadir++;
+        else if (rec.status === 'Izin') izin++;
+        else if (rec.status === 'Sakit') sakit++;
+        else if (rec.status === 'Alpa') {
+          alpa++;
+          alpaDates.push(rec.date);
+        }
+      }
+      alpaDates.sort((a, b) => b.localeCompare(a));
+
       const totalRecords = stRecords.length;
-
-      const alpaDates = stRecords
-        .filter(r => r.status === 'Alpa')
-        .map(r => r.date)
-        .sort((a, b) => b.localeCompare(a));
-
       const percentage = totalRecords > 0 ? Math.round((hadir / totalRecords) * 100) : 100;
 
       let riskLevel: 'Kritis' | 'Peringatan' | 'Normal' = 'Normal';

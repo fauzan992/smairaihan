@@ -130,7 +130,7 @@ export const MainDashboardOverview: React.FC<MainDashboardOverviewProps> = ({
     };
 
     const handleAttendanceUpdated = () => {
-      if (onRefreshData) onRefreshData();
+      // State is updated instantaneously in-place by App.tsx — no heavy full reload needed per scan
     };
 
     window.addEventListener('app:daily-reset', handleDailyReset);
@@ -142,10 +142,11 @@ export const MainDashboardOverview: React.FC<MainDashboardOverviewProps> = ({
     };
   }, [userPickedDate, onRefreshData]);
 
-  // Auto-polling every 15 seconds to fetch fresh attendance records
+  // Gentle background polling every 60 seconds (only when tab is visible) to keep UI snappy
   useEffect(() => {
     if (!onRefreshData) return;
     const interval = setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
       onRefreshData();
       try {
         setLastRefreshedTime(
@@ -158,7 +159,7 @@ export const MainDashboardOverview: React.FC<MainDashboardOverviewProps> = ({
           }).format(new Date()).replace(/\./g, ':')
         );
       } catch {}
-    }, 15000);
+    }, 60000);
     return () => clearInterval(interval);
   }, [onRefreshData]);
 

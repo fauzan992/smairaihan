@@ -75,6 +75,7 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
   const inputRef = useRef<HTMLInputElement | null>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
   const didScanRef = useRef<boolean>(false);
+  const handleProcessNisnRef = useRef<(code: string, overrideStatus?: AttendanceStatus, isManualAction?: boolean, targetStudent?: Student) => void>(() => {});
 
   // Derived available classes for filtering
   const availableClasses = Array.from(
@@ -453,6 +454,8 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
       isProcessingRef.current = false;
     }
   };
+  // Always keep ref pointing to latest callback so the open camera never uses stale state or restarts
+  handleProcessNisnRef.current = handleProcessNisn;
 
   const handleBulkManualClassAttendance = async () => {
     const unrecordedInFilter = filteredStudents.filter(st => !scannedMap.has(String(st.nisn || '').trim()));
@@ -539,18 +542,18 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
           html5QrCodeRef.current = html5QrCode;
 
           const config = {
-            fps: 12,
-            qrbox: { width: 260, height: 260 },
+            fps: 10,
+            qrbox: { width: 250, height: 250 },
             aspectRatio: 1.0
           };
 
-          // Directly request back camera using facingMode: "environment"
+          // Directly request back camera using facingMode: "environment" and keep it open continuously
           html5QrCode
             .start(
               { facingMode: 'environment' },
               config,
               (decodedText) => {
-                handleProcessNisn(decodedText);
+                handleProcessNisnRef.current(decodedText);
               },
               (_errorMessage) => {
                 // Noise during camera frame decoding - ignore safely
@@ -578,7 +581,7 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
                     { facingMode: 'user' },
                     config,
                     (decodedText) => {
-                      handleProcessNisn(decodedText);
+                      handleProcessNisnRef.current(decodedText);
                     },
                     () => {}
                   )
@@ -596,11 +599,22 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
         } catch (e) {
           console.error('Error starting camera scanner:', e);
         }
-      }, 200);
+      }, 120);
+
+      // Keep-alive guard: ensure camera video stream never stays paused while in camera scan mode
+      const keepAliveTimer = setInterval(() => {
+        if (isCancelled) return;
+        const container = document.getElementById(readerElementId);
+        const videoEl = container?.querySelector('video');
+        if (videoEl && videoEl.paused) {
+          videoEl.play().catch(() => {});
+        }
+      }, 2000);
 
       return () => {
         isCancelled = true;
         clearTimeout(timer);
+        clearInterval(keepAliveTimer);
         const scannerInstance = html5QrCodeRef.current;
         if (scannerInstance) {
           try {

@@ -104,24 +104,75 @@ export const BKCounselingSection: React.FC<BKCounselingSectionProps> = ({
     followUpDate: ''
   });
 
-  // Compute attendance stats per student with robust trimmed comparison
+  // Compute attendance stats per student in O(N + M) using Maps
   const studentRiskList = useMemo(() => {
-    return students.map(student => {
-      const sId = (student.id || '').trim();
-      const sNisn = (student.nisn || '').trim();
+    const count = students.length;
+    const hadirArr = new Int32Array(count);
+    const sakitArr = new Int32Array(count);
+    const izinArr = new Int32Array(count);
+    const alpaArr = new Int32Array(count);
+    const terlambatArr = new Int32Array(count);
+    const notesCountArr = new Int32Array(count);
+    const latestNoteArr: Array<BKNote | null> = new Array(count).fill(null);
 
-      const studentRecords = attendanceRecords.filter(r => {
-        const rId = (r.studentId || '').trim();
-        const rNisn = (r.nisn || '').trim();
-        return (sId && rId === sId) || (sNisn && rNisn === sNisn);
-      });
+    const idToIndices = new Map<string, number[]>();
+    const nisnToIndices = new Map<string, number[]>();
+    for (let i = 0; i < count; i++) {
+      const sId = (students[i].id || '').trim();
+      const sNisn = (students[i].nisn || '').trim();
+      if (sId) {
+        const list = idToIndices.get(sId);
+        if (list) list.push(i);
+        else idToIndices.set(sId, [i]);
+      }
+      if (sNisn) {
+        const list = nisnToIndices.get(sNisn);
+        if (list) list.push(i);
+        else nisnToIndices.set(sNisn, [i]);
+      }
+    }
 
-      const hadir = studentRecords.filter(r => r.status === 'Hadir').length;
-      const sakit = studentRecords.filter(r => r.status === 'Sakit').length;
-      const izin = studentRecords.filter(r => r.status === 'Izin').length;
-      const alpa = studentRecords.filter(r => r.status === 'Alpa').length;
-      const terlambat = studentRecords.filter(r => r.time && r.time > '07:15').length;
+    const collectMatches = (id: string, nisn: string): number[] => {
+      const byId = id ? idToIndices.get(id) : undefined;
+      const byNisn = nisn ? nisnToIndices.get(nisn) : undefined;
+      if (!byId && !byNisn) return [];
+      if (byId && !byNisn) return byId;
+      if (!byId && byNisn) return byNisn;
+      if (byId!.length === 1 && byNisn!.length === 1 && byId![0] === byNisn![0]) return byId!;
+      return Array.from(new Set([...byId!, ...byNisn!]));
+    };
 
+    for (let j = 0; j < attendanceRecords.length; j++) {
+      const r = attendanceRecords[j];
+      const matches = collectMatches((r.studentId || '').trim(), (r.nisn || '').trim());
+      if (matches.length === 0) continue;
+      const isLate = Boolean(r.time && r.time > '07:15');
+      for (let k = 0; k < matches.length; k++) {
+        const idx = matches[k];
+        if (r.status === 'Hadir') hadirArr[idx]++;
+        else if (r.status === 'Sakit') sakitArr[idx]++;
+        else if (r.status === 'Izin') izinArr[idx]++;
+        else if (r.status === 'Alpa') alpaArr[idx]++;
+        if (isLate) terlambatArr[idx]++;
+      }
+    }
+
+    for (let j = 0; j < bkNotes.length; j++) {
+      const n = bkNotes[j];
+      const matches = collectMatches((n.studentId || '').trim(), (n.nisn || '').trim());
+      for (let k = 0; k < matches.length; k++) {
+        const idx = matches[k];
+        notesCountArr[idx]++;
+        if (!latestNoteArr[idx]) latestNoteArr[idx] = n;
+      }
+    }
+
+    return students.map((student, idx) => {
+      const hadir = hadirArr[idx];
+      const sakit = sakitArr[idx];
+      const izin = izinArr[idx];
+      const alpa = alpaArr[idx];
+      const terlambat = terlambatArr[idx];
       const totalAbsent = sakit + izin + alpa;
 
       let riskLevel: 'HIGH' | 'MEDIUM' | 'LOW' = 'LOW';
@@ -131,19 +182,12 @@ export const BKCounselingSection: React.FC<BKCounselingSectionProps> = ({
         riskLevel = 'MEDIUM';
       }
 
-      // Check existing BK notes for this student
-      const studentNotes = bkNotes.filter(n => {
-        const nId = (n.studentId || '').trim();
-        const nNisn = (n.nisn || '').trim();
-        return (sId && nId === sId) || (sNisn && nNisn === sNisn);
-      });
-
       return {
         student,
         stats: { hadir, sakit, izin, alpa, terlambat, totalAbsent },
         riskLevel,
-        studentNotesCount: studentNotes.length,
-        latestNote: studentNotes[0] || null
+        studentNotesCount: notesCountArr[idx],
+        latestNote: latestNoteArr[idx]
       };
     });
   }, [students, attendanceRecords, bkNotes]);

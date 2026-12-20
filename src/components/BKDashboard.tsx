@@ -89,18 +89,37 @@ export const BKDashboard: React.FC<BKDashboardProps> = ({
   }, [todayRecords]);
 
   const highRiskStudentsCount = useMemo(() => {
-    let count = 0;
+    const alpaByKey = new Map<string, number>();
+    const absentByKey = new Map<string, number>();
+    const matchedStudentIds = new Set<string>();
+
+    // Map every studentId & nisn to canonical student.id for single O(N) pass
+    const studentKeyToId = new Map<string, string>();
     students.forEach(st => {
       const sId = (st.id || '').trim();
       const sNisn = (st.nisn || '').trim();
-      const stRecords = attendanceRecords.filter(r => {
-        const rId = (r.studentId || '').trim();
-        const rNisn = (r.nisn || '').trim();
-        return (sId && rId === sId) || (sNisn && rNisn === sNisn);
-      });
-      const alpa = stRecords.filter(r => r.status === 'Alpa').length;
-      const totalAbsent = stRecords.filter(r => r.status === 'Sakit' || r.status === 'Izin' || r.status === 'Alpa').length;
-      if (alpa >= 3 || totalAbsent >= 7) {
+      if (sId) studentKeyToId.set(sId, sId);
+      if (sNisn) studentKeyToId.set(sNisn, sId || sNisn);
+    });
+
+    attendanceRecords.forEach(r => {
+      if (r.status === 'Hadir') return;
+      const rId = (r.studentId || '').trim();
+      const rNisn = (r.nisn || '').trim();
+      const target = (rNisn && studentKeyToId.get(rNisn)) || (rId && studentKeyToId.get(rId));
+      if (!target) return;
+      matchedStudentIds.add(target);
+      if (r.status === 'Alpa') {
+        alpaByKey.set(target, (alpaByKey.get(target) || 0) + 1);
+        absentByKey.set(target, (absentByKey.get(target) || 0) + 1);
+      } else if (r.status === 'Sakit' || r.status === 'Izin') {
+        absentByKey.set(target, (absentByKey.get(target) || 0) + 1);
+      }
+    });
+
+    let count = 0;
+    matchedStudentIds.forEach(id => {
+      if ((alpaByKey.get(id) || 0) >= 3 || (absentByKey.get(id) || 0) >= 7) {
         count++;
       }
     });
